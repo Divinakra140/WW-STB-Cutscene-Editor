@@ -23,4 +23,4 @@
 
 ## Thank you
 
-- The meaning of all the numbers comes from the people who decompile The Wind Waker. You find them at [github.com/zeldaret/tww](https://github.com/zeldaret/tww).
+- The meaning of all the numbers within the .stb file came from studying the decompiled main.dol parts that control cutscenes so credits go to the people who decompile The Wind Waker such as LagoLunatic. You find them at [github.com/zeldaret/tww](https://github.com/zeldaret/tww). This tool would not be possible without them.
