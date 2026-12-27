@@ -147,6 +147,13 @@ have pairs, like 0 for a face and then the file for it.
 If you see the word raw, it's something this tool doesn't know. Just leave it like it is.
 
 
+Playing a scene in another map
+
+The map decides which scene plays in it, not the Demo .arc file. If your scene stays in its own map,
+just put the new .arc file into the game. If you want it in another map, you have to change that map
+in Winditor. The README explains how, and which scenes also need a change in the code of the game.
+
+
 Working in Blender
 
 The file "Blender add-on.zip" is an add-on for Blender. It was tested with Blender 2.79 and 4.5.
@@ -157,14 +164,26 @@ Add-ons, and Install from Disk in the little menu in the corner.
 You find it in the 3D view, in the tab "Wind Waker". In Blender 2.79 it's on the left side, and T
 shows and hides that side. In newer versions it's on the right side, and there it's the key N.
 
-Press "Open a cutscene" and pick a Demo .arc file, or the text of a scene you already have. The
-camera and all the actors show up, and they do their movements when you play the scene. If Link or
-Zelda is only a simple figure, the add-on didn't find the model. Then set "Game" to the folder
-files/res/Object of your extracted game and open the scene again.
+Extract the whole game first. In Dolphin, right-click the game, go to Properties, then Filesystem,
+right-click the disc and pick Extract Entire Disc. Keep the folders the way they are, because the
+add-on looks for the models and the maps in there.
 
-"Show a map" loads a room of the game around them, like Room0.arc from a folder in files/res/Stage.
-It also reads where the scene starts in that map and puts everything in the right place. If you
-have your own map open in Blender already, pick the same file and check "Only the right place".
+Press "Open a cutscene" and pick a Demo .arc file in files/res/Object of the extracted game, or the
+text of a scene you already have. The camera and all the actors show up, and they do their
+movements when you play the scene. The add-on also finds the map where the scene takes place, shows
+it and puts everything in the right spot. The panel says which map it is. If more than one map plays
+the scene, the panel tells you the others, and you can switch with "Show a map".
+
+Warning: if the Demo .arc file is not inside of an extracted game, the add-on can't find the map,
+and Link or Zelda may be only a simple figure. Then set "Game" to the folder of your extracted game and
+open the scene again. Without an extracted game you have to pick the map yourself.
+
+"Show a map" is for picking the map yourself. Pick a room, like Room0.arc from a folder in
+files/res/Stage, and leave Stage.arc next to it, because it says where the scene starts. You also
+need this for a new scene that no map plays yet.
+
+If you have your own map open in Blender already, switch off "Show its map" when you open the scene.
+Then the scene goes to the right spot, but the map of the game isn't loaded.
 
 Now move things like in every other Blender animation. Go to a time, move the camera or an actor
 and press I to make a key. 30 frames are one second. For another camera, add one, put a marker on

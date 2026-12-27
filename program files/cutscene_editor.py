@@ -191,6 +191,8 @@ class Arc:
         info = list(get('>6IHBB', b, 32))
         nodes, node_at, files, file_at, text_size, text_at, self.next_id, self.same, self.rest = info
         data = self.head[3] + 32
+        if not text_size:       # some tools for maps don't write it
+            text_size = data - 32 - text_at
         self.text = bytearray(b[32 + text_at:32 + text_at + text_size])
         self.nodes = [list(get('>4sIHHI', b, 32 + node_at + 16 * i)) for i in range(nodes)]
         self.files = []

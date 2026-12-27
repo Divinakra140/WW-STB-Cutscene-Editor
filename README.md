@@ -14,12 +14,30 @@
 - Download WW-STB-Cutscene-Editor.zip from the Releases page and unpack it. Everything else is explained in the file "How to use it.txt".
 - If you downloaded the source instead, run make_zips.py once. It makes the zip for Blender.
 
-## How to see the map
+## How to open a cutscene with its map
 
-- A Demo .arc file only has the characters, their movements and the camera. The map is not in it, so at first you see the characters without anything around them.
-- Press "Show a map" in the Blender add-on and pick the room where the scene takes place, like Room0.arc from a folder in files/res/Stage of your extracted game. The map shows up in Blender, and the add-on puts the scene in the right spot. Leave Stage.arc in the same folder, because it says where the scene starts.
-- You have to know which map the scene belongs to. If you pick the wrong one, the add-on tells you that this map doesn't say where the scene starts.
-- This only shows the map. It doesn't change where the scene takes place in the game. For that, you have to change the files of the map, and Winditor is a good place to start.
+- Extract the whole game first. In Dolphin, right-click the game, go to Properties, then Filesystem, right-click the disc and pick Extract Entire Disc.
+- In the Blender add-on, press "Open a cutscene" and pick a Demo .arc file that is inside of the extracted game, in files/res/Object. The tool finds the map this cutscene takes place in, shows it, and puts the scene in the right spot.
+- Warning: if you pick a Demo .arc file that is not part of an extracted game, the tool can't find the map. You only see the characters without anything around them. Then you have to press "Show a map" and pick the map yourself. Pick the room, like Room0.arc from a folder in files/res/Stage, and leave Stage.arc next to it, because it says where the scene starts.
+- The same happens with a new cutscene that no map of the game plays yet.
+
+## How to play a cutscene in another map
+
+- If you only change a cutscene and it stays in its own map, you don't need any of this. Just put your new Demo .arc file into the game.
+- A Demo .arc file doesn't know its map. The map knows its cutscene. So to move a cutscene to another map, you have to change that map, and this tool doesn't do that. You can do it in Winditor.
+- In the room, set the cutscene archive number to the number of your Demo file, like 43 for Demo43.arc. There is one number for each layer, and a layer is one state of the story.
+- In the events of the map, make an event that plays the cutscene. It needs an actor called PACKAGE with an action called PLAY, and FileName is the name of the .stb file. OffsetPos and OffsetAngY say where in the map the scene starts and which way it is turned.
+- Give this event to the point where Link enters the map, or to an event trigger in the room. That starts the cutscene.
+- Something has to bring the player to that map and that layer, like an exit or the end of another event.
+- The easiest way is to look at a map of the game that already plays a cutscene and do it the same way.
+
+## Cutscenes that need a code change
+
+- This is only about moving them to another map. Changing them in their own map needs no code.
+- The code of the game sends the player to some cutscenes, and the name of the map is written in the code, in main.dol or in a .rel file. These are Demo01, 05, 19, 28, 31, 35, 36, 42, 43 and 48. If you want them in another map, that part of the code has to change too.
+- Demo42 and Demo43, before and after the fight with Ganondorf, need the most. Their rain, lightning and blue water only work in the map GTower.
+- Demo21, 23, 34, 41 and 44 have objects in the map that need the event by its name. Keep the name of the event and bring those objects along.
+- This list was made by searching the American version of the game. All the other cutscenes only seem to need changes in the map, but it's possible that something is missing here.
 
 ## What it can't do yet
 

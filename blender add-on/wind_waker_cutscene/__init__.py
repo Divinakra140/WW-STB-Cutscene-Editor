@@ -912,10 +912,42 @@ def room_place(stage, name):
     return np.eye(4)
 
 
+def numbers_of(stage, stb):
+    """The numbers that this scene has in the list of events of a map."""
+    files = {f['name'].lower(): f for f in stage.real()}
+    if 'event_list.dat' not in files or 'stage.dzs' not in files:
+        return set()
+    b = ce.unpack_yaz0(files['event_list.dat']['data'])
+    h, names = get('>14I', b), set()
+
+    def word(o):
+        return b[o:o + 64].split(b'\0')[0].decode('latin1').lower()
+    for e in range(h[1]):
+        o = h[0] + 0xb0 * e
+        for i in range(min(get('>I', b, o + 0x7c)[0], 20)):
+            cut, seen = get('>I', b, h[2] + 0x50 * get('>I', b, o + 0x2c + 4 * i)[0] + 0x30)[0], set()
+            while cut < h[5] and cut not in seen:
+                seen.add(cut)
+                k, more = get('>I', b, h[4] + 0x50 * cut + 0x38)[0], set()
+                while k < h[7] and k not in more:
+                    more.add(k)
+                    d = h[6] + 0x40 * k
+                    kind, at, size, k = get('>4I', b, d + 0x24)
+                    if word(d) == 'filename' and word(h[12] + at) == stb.lower():
+                        names.add(word(o))
+                cut = get('>I', b, h[4] + 0x50 * cut + 0x3c)[0]
+    b = ce.unpack_yaz0(files['stage.dzs']['data'])
+    for i in range(get('>I', b)[0]):
+        tag, n, at = get('>4sII', b, 4 + 12 * i)
+        if tag == b'EVNT':
+            return {k for k in range(n) if b[at + 24 * k + 1:at + 24 * k + 16].split(b'\0')[0].decode('latin1').lower() in names}
+    return set()
+
+
 def rooms_with(folder, number):
-    """The rooms of a map, and which of them ask for the Demo file with this number."""
+    """The rooms of a map, which of them ask for the Demo file with this number, and the events that start where Link comes in."""
     rooms = sorted(n for n in os.listdir(folder) if re.match(r'room\d+\.arc$', n, re.I))
-    mine = []
+    mine, begin = [], set()
     for n in rooms if number is not None else []:
         for f in ce.Arc(ce.read(os.path.join(folder, n))).real():
             if f['name'].lower() != 'room.dzr':
@@ -925,7 +957,13 @@ def rooms_with(folder, number):
                 tag, count, at = get('>4sII', b, 4 + 12 * i)
                 if tag == b'LBNK' and number in b[at:at + 12]:
                     mine.append(n)
-    return rooms, sorted(set(mine))
+                if tag == b'PLYR':
+                    begin |= {b[at + 32 * k + 8] for k in range(count)}
+    return rooms, sorted(set(mine)), begin
+
+
+def stage_file(folder):
+    return next((os.path.join(folder, n) for n in os.listdir(folder) if n.lower() == 'stage.arc'), None)
 
 
 def find_maps(o):
@@ -941,20 +979,23 @@ def find_maps(o):
             found = []
             for n in sorted(os.listdir(q)):
                 folder = os.path.join(q, n)
-                f = os.path.join(folder, 'Stage.arc')
-                if n.startswith('.') or not os.path.isfile(f):
+                f = stage_file(folder) if os.path.isdir(folder) and not n.startswith('.') else None
+                if not f:
                     continue
                 looked = True
                 try:
-                    if start_point(ce.Arc(ce.read(f)), stb) is None:
+                    stage = ce.Arc(ce.read(f))
+                    if start_point(stage, stb) is None:
                         continue
-                    rooms, mine = rooms_with(folder, number)
+                    rooms, mine, begin = rooms_with(folder, number)
+                    # maps that were made from a copy still have the scenes of the old map in their list
+                    copy = not numbers_of(stage, stb) & begin
                 except (Oops, OSError, ValueError, IndexError, struct.error):
                     continue        # a map that can't be read doesn't stop the search
                 if mine or len(rooms) == 1:
-                    found.append((not mine, folder, mine or rooms))
+                    found.append((not mine, copy, folder, mine or rooms))
             if found:
-                return [x[1:] for x in sorted(found)], True
+                return [x[2:] for x in sorted(found)], True
     return [], looked
 
 
@@ -964,8 +1005,8 @@ def scene_file(o):
 
 def load_map(context, folder, names, stb, only_place=False):
     """Puts rooms around the scene, and the scene in its place. Gives how many models there are, and if the map knows the scene."""
-    s = os.path.join(folder, 'Stage.arc')
-    stage = ce.Arc(ce.read(s)) if os.path.isfile(s) else None
+    s = stage_file(folder)
+    stage = ce.Arc(ce.read(s)) if s else None
     spot = start_point(stage, stb) if stage else None
     if spot is not None:
         place(tagged(context.scene, 'start')[0], spot)
