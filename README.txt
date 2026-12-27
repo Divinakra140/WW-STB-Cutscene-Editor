@@ -1,4 +1,4 @@
-WW-STB-Cutscene-Editor
+# **WW-STB-Cutscene-Editor**
 
 This is a little tool for editing the cutscenes of The Legend of Zelda: The Wind Waker for the
 GameCube.
