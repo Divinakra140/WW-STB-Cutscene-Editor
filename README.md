@@ -1,7 +1,7 @@
 # **WW-STB-Cutscene-Editor**
 
 - There are two kinds of cutscenes in wind waker, STB (difficult to mod) and prerendered (thp movie files, easier to mod) This Repo is focued on STB cutscenes while the other repo is for modding prerendered cutscenes.
-- This is a little tool for editing the cutscenes of The Legend of Zelda: The Wind Waker for the GameCube.
+- This tool knows how to read your blender cutscene and convert it into the elusive .STB data format. 
 - It turns the .stb scenes of the game into plain text and back. You can change where people stand, how the camera moves and when a sound plays, and you can add your own actors, models and movements.
 - It also comes with a Blender add-on. It opens a real cutscene in Blender, with the characters, their movements and the map around them. You move the camera and the actors, and then save it for the game. You can also pose the characters yourself. The add-on gives them their real bones from the game with one click, so you don't have to rig anything. It makes the .stb, the .bck and the finished .arc file.
 
