@@ -3,7 +3,7 @@
 bl_info = {
     'name': 'WW-STB-Cutscene-Editor',
     'author': 'Divinakra',
-    'version': (1, 1, 0),
+    'version': (1, 2, 0),
     'blender': (2, 79, 0),
     'location': '3D View > side panel > Wind Waker (in Blender 2.79: left side, press T)',
     'description': 'Opens the cutscenes of The Wind Waker, so you can move the camera, the actors and their bones, and saves them for the game',
@@ -134,6 +134,7 @@ class Open:
         if len(arcs) != 1:
             raise Oops('this text is not in a folder that was made from an .arc file. Please open the .arc file')
         self.arc = ce.Arc(ce.read(os.path.join(old, arcs[0])))
+        self.name = arcs[0]
         add = os.path.join(self.folder, 'files to add')
         for n in sorted(os.listdir(add)) if os.path.isdir(add) else []:
             if not n.startswith('.') and os.path.isfile(os.path.join(add, n)):
@@ -605,8 +606,12 @@ def keep_bones(scene):
             arm.parent = actor
 
 
-def forget(scene):
-    for o in [o for o in scene.objects if o.get('ww_kind') in ('actor', 'camera', 'start')]:
+def forget(scene, kinds=('actor', 'camera', 'start')):
+    remove([o for o in scene.objects if o.get('ww_kind') in kinds])
+
+
+def remove(objects):
+    for o in objects:
         mesh = o.data if o.type == 'MESH' else None
         bpy.data.objects.remove(o, do_unlink=True)
         if mesh and not mesh.users:
@@ -907,10 +912,107 @@ def room_place(stage, name):
     return np.eye(4)
 
 
+def rooms_with(folder, number):
+    """The rooms of a map, and which of them ask for the Demo file with this number."""
+    rooms = sorted(n for n in os.listdir(folder) if re.match(r'room\d+\.arc$', n, re.I))
+    mine = []
+    for n in rooms if number is not None else []:
+        for f in ce.Arc(ce.read(os.path.join(folder, n))).real():
+            if f['name'].lower() != 'room.dzr':
+                continue
+            b = ce.unpack_yaz0(f['data'])
+            for i in range(get('>I', b)[0]):
+                tag, count, at = get('>4sII', b, 4 + 12 * i)
+                if tag == b'LBNK' and number in b[at:at + 12]:
+                    mine.append(n)
+    return rooms, sorted(set(mine))
+
+
+def find_maps(o):
+    """The maps of the game that play this scene: a list of (folder, rooms), the best one first, and if there were any maps."""
+    stb = scene_file(o)
+    m = re.match(r'demo(\d+)', o.name, re.I)
+    number = int(m.group(1)) if m else None
+    looked = False
+    for p in reversed(o.places):
+        for q in (os.path.join(os.path.dirname(os.path.abspath(p)), 'Stage'), os.path.join(p, 'res', 'Stage'), os.path.join(p, 'files', 'res', 'Stage')):
+            if not os.path.isdir(q):
+                continue
+            found = []
+            for n in sorted(os.listdir(q)):
+                folder = os.path.join(q, n)
+                f = os.path.join(folder, 'Stage.arc')
+                if n.startswith('.') or not os.path.isfile(f):
+                    continue
+                looked = True
+                try:
+                    if start_point(ce.Arc(ce.read(f)), stb) is None:
+                        continue
+                    rooms, mine = rooms_with(folder, number)
+                except (Oops, OSError, ValueError, IndexError, struct.error):
+                    continue        # a map that can't be read doesn't stop the search
+                if mine or len(rooms) == 1:
+                    found.append((not mine, folder, mine or rooms))
+            if found:
+                return [x[1:] for x in sorted(found)], True
+    return [], looked
+
+
+def scene_file(o):
+    return os.path.splitext(os.path.basename(o.path))[0] + '.stb'
+
+
+def load_map(context, folder, names, stb, only_place=False):
+    """Puts rooms around the scene, and the scene in its place. Gives how many models there are, and if the map knows the scene."""
+    s = os.path.join(folder, 'Stage.arc')
+    stage = ce.Arc(ce.read(s)) if os.path.isfile(s) else None
+    spot = start_point(stage, stb) if stage else None
+    if spot is not None:
+        place(tagged(context.scene, 'start')[0], spot)
+    count = 0
+    for n in names if not only_place else []:
+        arc, m = ce.Arc(ce.read(os.path.join(folder, n))), room_place(stage, n)
+        for f in arc.real():
+            if re.match(r'model\d*\.b[dm][dl]$', f['name'].lower()):
+                model = models.Model(ce.unpack_yaz0(f['data']))
+                title = '%s %s' % (os.path.splitext(n)[0], os.path.splitext(f['name'])[0])
+                obj = bpy.data.objects.new(title, make_mesh(title, [(model, None)], [model.mesh()]))
+                link(context, obj)
+                obj['ww_kind'] = 'map'
+                obj.hide_select = True
+                place(obj, m)
+                count += 1
+    return count, spot is not None
+
+
+def map_name(folder, rooms):
+    return '%s, %s' % (os.path.basename(os.path.normpath(folder)), ', '.join(os.path.splitext(n)[0] for n in rooms))
+
+
+def own_map(context, o, show_it):
+    """Looks for the map of the scene and loads it. Gives what to tell, and if it was found."""
+    s = context.scene
+    s.ww_map = s.ww_others = ''
+    found, looked = find_maps(o)
+    if not found:
+        if looked:
+            return 'No map of this game plays %s. Press "Show a map" and pick one' % scene_file(o), False
+        return 'The map was not found, because this file is not in an extracted game. Press "Show a map" and pick it', False
+    folder, rooms = found[0]
+    try:
+        load_map(context, folder, rooms, scene_file(o), not show_it)
+    except (Oops, OSError, ValueError, IndexError, struct.error):
+        return 'The map %s can\'t be read' % map_name(folder, rooms), False
+    s.ww_map = map_name(folder, rooms)
+    s.ww_others = ', '.join(os.path.basename(f) for f, _ in found[1:])
+    return 'The map is %s' % s.ww_map, True
+
+
 # ------------------------------------------------------------------------------- buttons
 
 class Button:
     bl_options = {'REGISTER', 'UNDO'}
+    kind = 'INFO'
 
     def execute(self, context):
         try:
@@ -920,7 +1022,7 @@ class Button:
             self.report({'ERROR'}, s[:1].upper() + s[1:] + '.')
             return {'CANCELLED'}
         if r:
-            self.report({'INFO'}, r)
+            self.report({self.kind}, r)
         return {'FINISHED'}
 
 
@@ -938,11 +1040,13 @@ class Openable(Button):
 
 @props
 class WW_OT_open(Button, bpy.types.Operator):
-    """Opens a cutscene: a Demo .arc file of the game, or the text in a folder that was made from one"""
+    """Opens a cutscene and its map: pick a Demo .arc file in files/res/Object of your extracted game, or the text in a folder that was made from one"""
     bl_idname = 'ww.open'
     bl_label = 'Open a cutscene'
     filepath = StringProperty(subtype='FILE_PATH')
     filter_glob = StringProperty(default='*.arc;*.txt', options={'HIDDEN'})
+    with_map = BoolProperty(name='Show its map', default=True, description='Finds the map of the scene in the extracted game and shows it. '
+                            'Without it, the scene is only put in its place. For when you have your own map open')
 
     def invoke(self, context, event):
         context.window_manager.fileselect_add(self)
@@ -962,8 +1066,13 @@ class WW_OT_open(Button, bpy.types.Operator):
             path = os.path.join(path, t[0])
         if not path.lower().endswith('.txt') or not os.path.isfile(path):
             raise Oops('please pick a Demo .arc file, or the text of a cutscene')
+        if context.scene.ww_text != path:
+            forget(context.scene, ('start',))       # the place in the map of another scene
         o = open_scene(context, path)
-        return 'Opened %s, %.1f seconds' % (o.title, o.scene.length / sc.FPS)
+        forget(context.scene, ('map',))
+        words, found = own_map(context, o, self.with_map)
+        self.kind = 'INFO' if found else 'WARNING'
+        return 'Opened %s, %.1f seconds. %s' % (o.title, o.scene.length / sc.FPS, words)
 
 
 class WW_OT_again(Openable, bpy.types.Operator):
@@ -1012,29 +1121,16 @@ class WW_OT_map(Openable, bpy.types.Operator):
         o = self.now(context)
         names = [f.name for f in self.files if f.name] or [os.path.basename(self.filepath)]
         folder = self.directory or os.path.dirname(self.filepath)
-        s = os.path.join(folder, 'Stage.arc')
-        stage = ce.Arc(ce.read(s)) if os.path.isfile(s) else None
-        stb = os.path.splitext(os.path.basename(o.path))[0] + '.stb'
-        spot = start_point(stage, stb) if stage else None
-        if spot is not None:
-            place(tagged(context.scene, 'start')[0], spot)
-        count = 0
-        for n in names if not self.only_place else []:
-            arc, m = ce.Arc(ce.read(os.path.join(folder, n))), room_place(stage, n)
-            for f in arc.real():
-                if re.match(r'model\d*\.b[dm][dl]$', f['name'].lower()):
-                    model = models.Model(ce.unpack_yaz0(f['data']))
-                    parts = [(model, None)]
-                    title = '%s %s' % (os.path.splitext(n)[0], os.path.splitext(f['name'])[0])
-                    obj = bpy.data.objects.new(title, make_mesh(title, parts, [model.mesh()]))
-                    link(context, obj)
-                    obj['ww_kind'] = 'map'
-                    obj.hide_select = True
-                    place(obj, m)
-                    count += 1
+        stb = scene_file(o)
+        before = tagged(context.scene, 'map')
+        count, known = load_map(context, folder, names, stb, self.only_place)
         if not count and not self.only_place:
             raise Oops('there is no map in that file. Pick a Room file, like Room0.arc')
-        if spot is None:
+        if count:
+            remove(before)
+        context.scene.ww_map, context.scene.ww_others = map_name(folder, names), ''
+        if not known:
+            self.kind = 'WARNING'
             return 'This map doesn\'t say where %s starts. If it looks wrong, move "start of the scene"' % stb
         return 'The scene is in its place now'
 
@@ -1330,7 +1426,11 @@ class WW_PT_panel(bpy.types.Panel):
         c = l.column(align=True)
         c.label(text=os.path.basename(os.path.dirname(s.ww_text)))
         c.label(text='%.2f of %.2f seconds' % (s.frame_current / 30., s.frame_end / 30.))
-        l.operator('ww.map', icon='WORLD')
+        c = l.column(align=True)
+        c.label(text='Map: ' + (s.ww_map or 'not found'))
+        if s.ww_others:
+            c.label(text='Also in: ' + s.ww_others)
+        c.operator('ww.map', icon='WORLD')
         r = l.row(align=True)
         r.operator('ww.wide', text='4:3 picture').wide = False
         r.operator('ww.wide', text='16:9 picture').wide = True
@@ -1371,7 +1471,9 @@ def register():
     s.ww_base = StringProperty(options={'HIDDEN'})
     s.ww_length = StringProperty(options={'HIDDEN'})
     s.ww_game = StringProperty(name='Game', subtype='DIR_PATH', description='The folder files/res/Object of your extracted game. '
-                               'Only needed when the cutscene is somewhere else, so Link and the others can be shown')
+                               'Only needed when the cutscene is somewhere else, so Link, the others and the map can be shown')
+    s.ww_map = StringProperty(options={'HIDDEN'})
+    s.ww_others = StringProperty(options={'HIDDEN'})
     bpy.app.handlers.frame_change_post.append(on_frame)
     bpy.app.handlers.load_post.append(on_load)
 
@@ -1379,7 +1481,7 @@ def register():
 def unregister():
     bpy.app.handlers.frame_change_post.remove(on_frame)
     bpy.app.handlers.load_post.remove(on_load)
-    for n in ('ww_text', 'ww_base', 'ww_length', 'ww_game'):
+    for n in ('ww_text', 'ww_base', 'ww_length', 'ww_game', 'ww_map', 'ww_others'):
         delattr(bpy.types.Scene, n)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

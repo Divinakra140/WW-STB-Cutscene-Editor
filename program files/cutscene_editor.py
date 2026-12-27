@@ -153,6 +153,10 @@ def unpack_yaz0(b):
     while len(out) < size:
         code = b[i]
         i += 1
+        if code == 255:
+            out += b[i:i + 8]
+            i += 8
+            continue
         for k in range(8):
             if len(out) >= size:
                 break
@@ -168,9 +172,12 @@ def unpack_yaz0(b):
             else:
                 n = b[i] + 18
                 i += 1
-            for _ in range(n):
-                out.append(out[-back])
-    return bytes(out)
+            at = len(out) - back
+            if back >= n:
+                out += out[at:at + n]
+            else:
+                out += (out[at:] * (n // back + 1))[:n]
+    return bytes(out[:size])
 
 
 class Arc:
@@ -195,7 +202,7 @@ class Arc:
             self.files.append(f)
 
     def string(self, at):
-        return bytes(self.text[at:self.text.index(b'\0', at)]).decode('latin1')
+        return bytes(self.text[at:]).split(b'\0')[0].decode('latin1')      # some tools leave out the last zero
 
     def real(self):
         return [f for f in self.files if f['data'] is not None]
