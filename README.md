@@ -2,7 +2,7 @@
 
 - This is a little tool for editing the cutscenes of The Legend of Zelda: The Wind Waker for the GameCube.
 - It turns the .stb scenes of the game into plain text and back. You can change where people stand, how the camera moves and when a sound plays, and you can add your own actors, models and movements.
-- It also comes with a Blender add-on. It opens a real cutscene in Blender, with the characters, their movements and the map around them. You move the camera and the actors, or give a character bones and pose it yourself, and then save it for the game. It makes the .stb, the .bck and the finished .arc file.
+- It also comes with a Blender add-on. It opens a real cutscene in Blender, with the characters, their movements and the map around them. You move the camera and the actors, and then save it for the game. You can also pose the characters yourself. The add-on gives them their real bones from the game with one click, so you don't have to rig anything. It makes the .stb, the .bck and the finished .arc file.
 
 ## What you need
 
