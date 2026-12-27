@@ -4,7 +4,7 @@
 - The live cutscenes come in the form of a demo.arc inside the files/res/object folder. The STB file usually sits inside the demo.arc and the data inside an STB file changes where people stand, how the camera moves and when a sound plays. 
 - STB's are data files that no one knew how to read, until the section of the main.dol was decompiled that control cutscenes which told me how STB's work. So I made a tool that can convert the STB into plain text and back, as well as a blender add-on that takes all your visual scenes made and converts them into that same text, then back to stb then back to an a demo.arc.
 - This tool contains two different types of STB editing: plain text (only useful for small changes) and blender scenes (better for changing an entire cutscene to something very different).
-- It also comes with a Blender add-on. It opens a real cutscene in Blender, with the characters, their movements and the map around them. You move the camera and the actors, and then save it for the game. You can also pose the characters yourself. The add-on gives them their real bones from the game with one click, so you don't have to rig anything. It makes the .stb, the .bck and the finished .arc file.
+- The Blender part is an add-on. It opens a real cutscene in Blender, with the characters, their movements and the map around them. You move the camera and the actors, and then save it for the game. You can also pose the characters yourself. The add-on gives them their real bones from the game with one click, so you don't have to rig anything. It makes the .stb, the .bck and the finished .arc file.
 
 ## What you need
 
