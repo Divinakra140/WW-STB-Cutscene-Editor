@@ -1,0 +1,1385 @@
+# WW-STB-Cutscene-Editor, copyright (C) 2026 Divinakra
+# Free software under the GNU General Public License, version 3. See the file LICENSE.
+bl_info = {
+    'name': 'WW-STB-Cutscene-Editor',
+    'author': 'Divinakra',
+    'version': (1, 1, 0),
+    'blender': (2, 79, 0),
+    'location': '3D View > side panel > Wind Waker (in Blender 2.79: left side, press T)',
+    'description': 'Opens the cutscenes of The Wind Waker, so you can move the camera, the actors and their bones, and saves them for the game',
+    'category': 'Import-Export',
+}
+
+import json
+import math
+import os
+import re
+import struct
+import tempfile
+
+import bpy
+import numpy as np
+from bpy.app.handlers import persistent
+from mathutils import Matrix
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, StringProperty
+
+from . import bones as bn
+from . import cutscene_editor as ce
+from . import models
+from . import scene as sc
+from .bones import angles
+
+NEW = bpy.app.version >= (2, 80, 0)
+Oops = ce.Oops
+get = struct.unpack_from
+
+# the game has y up, Blender has z up
+SWAP = np.array([[1., 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]])     # Blender to game
+BACK = SWAP.T
+
+# where the bodies of the characters with their own name are: (.arc, body, things on the head)
+BODIES = {
+    'Link': ('Link', 'cl.bdl', []), 'p_zelda': ('Pz', 'pz.bdl', []), 'Gnd': ('Gnd', 'gnd.bdl', []),
+    'Zl1': ('Zl', 'zl.bdl', []), 'Ls1': ('Ls', 'ls.bdl', []), 'Ba1': ('Ba', 'ba.bdl', []), 'Km1': ('Km', 'km.bdl', []),
+    'P1a': ('P1', 'p1.bdl', ['p1a_head.bdl']), 'P1b': ('P1', 'p1.bdl', ['p1b_head.bdl']), 'P1c': ('P1', 'p1.bdl', ['p1c_head.bdl']),
+    'P2a': ('P2', 'p2.bdl', ['p2head01.bdl']), 'P2b': ('P2', 'p2.bdl', ['p2head02.bdl']), 'P2c': ('P2', 'p2.bdl', ['p2head03.bdl']),
+    'Ym1': ('Ym', 'ym.bdl', ['ymhead01.bdl']), 'Ym2': ('Ym', 'ym.bdl', ['ymhead02.bdl']), 'Dk': ('Dk', 'dk.bdl', []),
+    'Jb1': ('Jb', 'jb.bdl', []), 'Hi1': ('Hi', 'hi.bdl', []), 'Tc': ('Tc', 'tc.bdl', []), 'Md1': ('Md', 'md.bdl', []),
+    'Cb1': ('Cb', 'cb.bdl', ['cb_face.bdl']), 'De1': ('De', 'de.bdl', []), 'Vteng': ('Vteng', 'vteng.bdl', []),
+    'Vdora': ('Vdora', 'vdora.bdl', []), 'Ship': ('Ship', 'fn_body.bdl', []), 'Pirates': ('Kaizokusen', 'oba_kaizoku_a.bdl', []),
+}
+
+
+# ------------------------------------------------------------------------------- small helpers for all Blenders
+
+def props(cls):
+    """Blender 2.8 and newer want their properties written in another way than 2.79."""
+    if NEW:
+        notes = dict(cls.__dict__.get('__annotations__', {}))
+        for k, v in list(cls.__dict__.items()):
+            if type(v).__name__ == '_PropertyDeferred' or isinstance(v, tuple) and len(v) == 2 and callable(v[0]) and isinstance(v[1], dict):
+                notes[k] = v
+                delattr(cls, k)
+        cls.__annotations__ = notes
+    return cls
+
+
+def link(context, obj):
+    (context.scene.collection if NEW else context.scene).objects.link(obj)
+
+
+def curves_of(data):
+    a = data.animation_data
+    if not a or not a.action:
+        return []
+    slot = getattr(a, 'action_slot', None)
+    if slot is None:
+        return a.action.fcurves
+    # since Blender 4.4 one action can move several things, each has its own slot
+    bags = [s.channelbag(slot) for l in a.action.layers for s in l.strips]
+    return [f for b in bags if b for f in b.fcurves]
+
+
+def matrix(obj):
+    return np.array(obj.matrix_world, float)
+
+
+def to_blender(p):
+    return np.stack([p[..., 0], -p[..., 2], p[..., 1]], -1)
+
+
+def keys(data, path, a, limit, first=0, owner=None):
+    """Writes the numbers of every step as a few keys with handles, so they are easy to change."""
+    a = np.asarray(a, float).reshape(len(a), -1)
+    many = a.shape[1] > 1
+    full = data.path_from_id(path) if owner else path
+    a = a.astype(float)
+    if np.abs(a - a[0]).max() < limit / 5:
+        setattr(data, path, a[0] if many else a[0, 0])
+        data.keyframe_insert(path, frame=first)
+        return
+    cuts = [0] + sc.find_cuts(a, limit) + [len(a)]
+    points = []
+    for s, e in zip(cuts, cuts[1:]):
+        k = sc.fit(a[s:e], limit)
+        for i, (t, v, before, after) in enumerate(k):
+            left = (t - k[i - 1][0]) / 3 if i else 1
+            right = (k[i + 1][0] - t) / 3 if i + 1 < len(k) else 1
+            points.append((s + t + first, v, before, after, left, right, i + 1 == len(k) and e < len(a)))
+    setattr(data, path, a[0] if many else a[0, 0])
+    data.keyframe_insert(path, frame=points[0][0])
+    for f in curves_of(owner or data):
+        if f.data_path != full:
+            continue
+        c = f.array_index if many else 0
+        f.keyframe_points.add(len(points) - 1)
+        for p, (t, v, before, after, left, right, cut) in zip(f.keyframe_points, points):
+            p.co = t, v[c]
+            p.handle_left_type = p.handle_right_type = 'FREE'
+            p.handle_left = t - left, v[c] - before[c] * left
+            p.handle_right = t + right, v[c] + after[c] * right
+            p.interpolation = 'CONSTANT' if cut else 'BEZIER'
+        f.update()
+
+
+# ------------------------------------------------------------------------------- the scene that is open
+
+class Open:
+    """The files of the scene: its text, its .arc and the models it needs."""
+
+    def __init__(self, path, game=''):
+        self.path, self.folder = path, os.path.dirname(path)
+        old = os.path.join(self.folder, 'original')
+        arcs = [n for n in os.listdir(old) if n.lower().endswith('.arc') and not n.startswith('.')] if os.path.isdir(old) else []
+        if len(arcs) != 1:
+            raise Oops('this text is not in a folder that was made from an .arc file. Please open the .arc file')
+        self.arc = ce.Arc(ce.read(os.path.join(old, arcs[0])))
+        add = os.path.join(self.folder, 'files to add')
+        for n in sorted(os.listdir(add)) if os.path.isdir(add) else []:
+            if not n.startswith('.') and os.path.isfile(os.path.join(add, n)):
+                self.arc.put(n, ce.read(os.path.join(add, n)))
+        self.files = ce.Files(self.arc)
+        self.places = [p for p in (bpy.path.abspath(game) if game else '', os.path.dirname(self.folder)) if p and os.path.isdir(p)]
+        self.others, self.meshes, self.moves, self.shown = {}, {}, {}, {}
+        self.more, self.new_link = None, {}
+        self.read()
+
+    def read(self):
+        self.text = ce.read(self.path).decode('utf-8')
+        self.scene = sc.Scene(self.text, self.files)
+        m = re.match(r'# Cutscene: (.*)', self.text)
+        self.title = m.group(1).strip() if m else os.path.basename(self.path)
+        if self.more is None:
+            self.more = next((m for m in (ce.More(p) for p in self.places) if m.links), None)
+        if self.more:
+            objects = [(p.code, p.flag, p.raw_name, p.steps()) for p in self.scene.parts]
+            self.more.choose_link(objects, self.files)
+            self.new_link = {i: p for i, _, p in ce.link_files(self.folder)}
+            self.more.mine.update({i: n for i, n, _ in ce.link_files(self.folder)})
+        self.plays = {p.name: self.scene.play(p) for p in self.scene.actors()}
+        self.shown.clear()
+
+    def other(self, name):
+        """Another .arc file of the game, if it can be found."""
+        if name not in self.others:
+            self.others[name] = None
+            for p in self.places:
+                for q in (p, os.path.join(p, 'res', 'Object'), os.path.join(p, 'files', 'res', 'Object')):
+                    f = os.path.join(q, name + '.arc')
+                    if self.others[name] is None and os.path.isfile(f):
+                        self.others[name] = ce.Arc(ce.read(f))
+        return self.others[name]
+
+    @staticmethod
+    def file(arc, name):
+        for f in arc.real() if arc and name else []:
+            if f['name'].lower() == name.lower():
+                return ce.unpack_yaz0(f['data'])
+
+    def models_for(self, actor, name):
+        """The models an actor is made of. A model that can't be read is shown as a simple figure."""
+        try:
+            return self.find_models(actor, name)
+        except (ValueError, IndexError, KeyError, struct.error):
+            return []
+
+    def find_models(self, actor, name):
+        """[(model, joint of the first one it hangs on)]"""
+        if name:
+            b = self.file(self.arc, name)
+            return [(models.Model(b), None)] if b else []
+        if actor not in BODIES:
+            return []
+        arc, body, heads = BODIES[actor]
+        b = self.file(self.other(arc), body)
+        if not b:
+            return []
+        out = [(models.Model(b), None)]
+        on = next((i for i, n in enumerate(out[0][0].joint_names) if 'head' in n.lower()), None)
+        for h in heads if on is not None else []:
+            h = self.file(self.other(arc), h)
+            if h:
+                out.append((models.Model(h), on))
+        return out
+
+    def movement(self, m):
+        if m is None:
+            return None
+        if m not in self.moves:
+            b = None
+            if isinstance(m, int):
+                n = self.more.link(m) if self.more else ''
+                if m in self.new_link:
+                    b = ce.unpack_yaz0(ce.read(self.new_link[m]))
+                for a in ('LkD00', 'LkD01'):
+                    b = b or (self.file(self.other(a), n) if n.endswith('.bck') else None)
+            else:
+                b = self.file(self.arc, m)
+            try:
+                self.moves[m] = models.Movement(b) if b else None
+            except (ValueError, struct.error, IndexError):
+                self.moves[m] = None
+        return self.moves[m]
+
+
+NOW = {}
+BUSY = [False]
+
+
+def opened(scene):
+    """The open scene. It is read again when a .blend file was loaded."""
+    path = bpy.path.abspath(scene.ww_text)
+    if not path:
+        return None
+    if path not in NOW:
+        if not os.path.isfile(path):
+            return None
+        NOW[path] = Open(path, scene.ww_game)
+    return NOW[path]
+
+
+def tagged(scene, kind):
+    return [o for o in scene.objects if o.get('ww_kind') == kind]
+
+
+def show(scene, step):
+    """Lets every actor do its movement at this step."""
+    o = opened(scene)
+    if not o:
+        return
+    posed = show_bones(scene, step)
+    for obj in tagged(scene, 'actor'):
+        states = o.plays.get(obj['ww_name'])
+        if not states or obj.type != 'MESH':
+            continue
+        state = next((s for s in reversed(states) if s[0] <= step), states[0])
+        # an actor made for this scene isn't there before its first model and after its end
+        born = next((s[0] for s in states if s[1]), 0)
+        there = obj['ww_name'][:5] != 'd_act' or born <= step <= o.scene.part('actor', obj['ww_name']).end
+        there = there and obj['ww_name'] not in posed
+        name = state[1] or next((s[1] for s in states if s[1]), None)
+        parts = body(o, obj, name)
+        if not parts:
+            continue
+        move = o.movement(state[2])
+        f = round(o.scene.frame(state, step, move.length), 3) if move else 0
+        if o.shown.get(obj.name) == (name, state[2], f, there):
+            continue
+        o.shown[obj.name] = name, state[2], f, there
+        points, first = [], None
+        for model, joint in parts:
+            if first is None:
+                first = model
+                points.append(model.pose(move, f))
+            else:
+                points.append(model.pose(None, 0, first.joints_at(move, f)[joint]))
+        p = to_blender(np.concatenate(points))
+        if len(p) == len(obj.data.vertices):
+            if not there:
+                p = p * 0
+            obj.data.vertices.foreach_set('co', p.astype(np.float32).ravel())
+            obj.data.update()
+
+
+def bones_of(scene, name=None):
+    """The skeletons that were made in this scene: {actor: skeleton}"""
+    all_of = {b['ww_name']: b for b in tagged(scene, 'bones') if b.type == 'ARMATURE' and b.get('ww_scene') == scene.ww_text}
+    return all_of.get(name) if name else all_of
+
+
+def last_frame(arm):
+    """The movement of a skeleton ends with its last key."""
+    x = [f.keyframe_points[-1].co[0] for f in curves_of(arm) if len(f.keyframe_points)]
+    return max(int(round(max(x))) if x else 0, int(arm['ww_first']))
+
+
+def show_bones(scene, step):
+    """While a skeleton moves an actor, its own skin is there instead of the actor."""
+    posed, arms = set(), bones_of(scene)
+    for skin in tagged(scene, 'skin'):
+        arm = skin.parent
+        there = arm is not None and arms.get(skin['ww_name']) == arm and (arm.mode == 'POSE' or int(arm['ww_first']) <= step <= last_frame(arm))
+        if there:
+            posed.add(skin['ww_name'])
+        for k in ('hide_viewport' if NEW else 'hide', 'hide_render'):
+            if getattr(skin, k) == there:
+                setattr(skin, k, not there)
+    return posed
+
+
+def body(o, obj, name):
+    """Makes sure the actor wears the right model. An actor can change it in the middle of a scene."""
+    key = obj.name, name
+    if key not in o.meshes:
+        parts = o.models_for(obj['ww_name'], name)
+        want = '%s %s' % (obj['ww_name'], name or 'body')
+        old = next((m for m in bpy.data.meshes if m.get('ww_mesh') == want and m.get('ww_of') == obj.name), None)
+        if parts:
+            faces = [model.mesh() for model, _ in parts]
+            if old is None or len(old.vertices) != sum(len(m.which) for m, _ in parts):
+                old = make_mesh(want, parts, faces)
+                old['ww_mesh'], old['ww_of'] = want, obj.name
+        o.meshes[key] = parts, old
+    parts, mesh = o.meshes[key]
+    try:
+        if parts and obj.data != mesh:
+            obj.data = mesh
+            o.shown.pop(obj.name, None)
+    except ReferenceError:
+        del o.meshes[key]
+        return body(o, obj, name)
+    return parts
+
+
+# ------------------------------------------------------------------------------- making things in Blender
+
+def make_picture(p):
+    name = 'ww ' + p.name
+    data = p.png()
+    old = bpy.data.images.get(name)
+    if old and old.get('ww_size') == len(data):
+        return old
+    fd, path = tempfile.mkstemp('.png')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+        im = bpy.data.images.load(path)
+        im.pack()
+        im.name = name
+        im['ww_size'] = len(data)
+    finally:
+        os.remove(path)
+    return im
+
+
+def make_material(name, im):
+    m = bpy.data.materials.new('ww ' + name)
+    if NEW:
+        m.use_nodes = True
+        t = m.node_tree
+        s = next((n for n in t.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+        if im and s:
+            n = t.nodes.new('ShaderNodeTexImage')
+            n.image, n.location = im, (-300, 300)
+            t.links.new(n.outputs['Color'], s.inputs['Base Color'])
+            t.links.new(n.outputs['Alpha'], s.inputs['Alpha'])
+            t.nodes.active = n
+            if hasattr(m, 'blend_method'):
+                m.blend_method = 'CLIP'
+        if s and 'Roughness' in s.inputs:
+            s.inputs['Roughness'].default_value = 1
+    else:
+        m.specular_intensity = 0
+        m.use_transparent_shadows = True
+        if im:
+            x = bpy.data.textures.new('ww ' + name, 'IMAGE')
+            x.image = im
+            slot = m.texture_slots.add()
+            slot.texture, slot.texture_coords = x, 'UV'
+            slot.use_map_alpha = True
+            m.use_transparency, m.alpha = True, 0
+    return m
+
+
+def make_mesh(name, parts, faces):
+    points = to_blender(np.concatenate([m.pose() for m, _ in parts]))
+    mesh = bpy.data.meshes.new('ww ' + name)
+    tris, uvs, mats, images, at, first = [], [], [], [], 0, 0
+    for (model, _), (f, uv, ma) in zip(parts, faces):
+        tris += [[x + at for x in t] for t in f]
+        uvs.append(uv)
+        mats += [x + first for x in ma]
+        for n, info in model.material:
+            try:
+                im = make_picture(model.picture(info)) if info else None
+            except (ValueError, IndexError):
+                im = None
+            images.append(im)
+            mesh.materials.append(make_material(n, im))
+        at += len(model.which)
+        first += len(model.material)
+    mesh.from_pydata([tuple(p) for p in points.tolist()], [], tris)
+    if tris:
+        uv = np.concatenate(uvs)
+        uv[:, 1] = 1 - uv[:, 1]
+        if NEW:
+            mesh.uv_layers.new(name='UVMap')
+        else:
+            mesh.uv_textures.new('UVMap')
+        mesh.uv_layers[0].data.foreach_set('uv', uv.astype(np.float32).ravel())
+        mesh.polygons.foreach_set('material_index', mats)
+        mesh.polygons.foreach_set('use_smooth', [True] * len(tris))
+        if not NEW:
+            for face, m in zip(mesh.uv_textures[0].data, mats):
+                face.image = images[m]
+    mesh.update()
+    return mesh
+
+
+def make_figure(name):
+    """Stands in for a character whose model isn't there. The nose shows where it looks."""
+    ring = [(math.cos(i * math.pi / 4), math.sin(i * math.pi / 4)) for i in range(8)]
+    v = [(22 * x, 22 * y, 0) for x, y in ring] + [(12 * x, 12 * y, 75) for x, y in ring] + [(14 * x, 14 * y, 100) for x, y in ring]
+    f = [(i, (i + 1) % 8, (i + 1) % 8 + 8, i + 8) for i in range(8)] + [(i + 8, (i + 1) % 8 + 8, (i + 1) % 8 + 16, i + 16) for i in range(8)]
+    f += [tuple(range(7, -1, -1)), tuple(range(16, 24))]
+    v += [(-5, -11, 84), (5, -11, 84), (0, -11, 94), (0, -32, 86)]
+    f += [(24, 25, 27), (25, 26, 27), (26, 24, 27)]
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(v, [], f)
+    mesh.update()
+    return mesh
+
+
+def make_empty(context, name, kind, size):
+    e = bpy.data.objects.new(name, None)
+    if NEW:
+        e.empty_display_type, e.empty_display_size = kind, size
+    else:
+        e.empty_draw_type, e.empty_draw_size = kind, size
+    link(context, e)
+    return e
+
+
+def make_actor(context, o, part, start, n):
+    states = o.plays.get(part.name, [])
+    name = next((s[1] for s in states if s[1]), None)
+    if name or part.name[:5] != 'd_act':
+        obj = bpy.data.objects.new(part.name, make_figure(part.name))
+        link(context, obj)
+    else:
+        obj = make_empty(context, part.name, 'PLAIN_AXES', 30)
+    obj['ww_kind'], obj['ww_name'] = 'actor', part.name
+    obj.parent = start
+    if obj.type == 'MESH':
+        body(o, obj, name)
+    place, turn, size = [o.scene.track(part, g, n)[0] for g in ('position', 'turn', 'size')]
+    turn = np.radians(turn)
+    obj.rotation_mode = 'XZY'
+    keys(obj, 'location', to_blender(place), .05)
+    keys(obj, 'rotation_euler', to_blender(turn), .0005)
+    keys(obj, 'scale', np.abs(size[:, [0, 2, 1]]), .001)
+    return obj
+
+
+def look(place, at, roll):
+    """The matrices of the camera in the game."""
+    z = place - at
+    z /= np.maximum(np.linalg.norm(z, axis=1), 1e-9)[:, None]
+    x = np.stack([z[:, 2], 0 * z[:, 0], -z[:, 0]], 1)
+    n = np.linalg.norm(x, axis=1)
+    x = np.where((n < 1e-6)[:, None], (1., 0, 0), x / np.maximum(n, 1e-9)[:, None])
+    y = np.cross(z, x)
+    c, s = np.cos(np.radians(roll))[:, None], np.sin(np.radians(roll))[:, None]
+    return np.stack([x * c + y * s, y * c - x * s, z], 2)
+
+
+def camera_tracks(scene, n):
+    p = scene.camera()
+    if not p:
+        return None
+    a, first, _ = scene.track(p, 'position', n)
+    return dict(place=a, at=scene.track(p, 'look at', n)[0], roll=scene.track(p, 'roll', n)[0][:, 0],
+                angle=scene.track(p, 'view angle', n)[0][:, 0], first=first or 0)
+
+
+def make_camera(context, o, start, n):
+    c = camera_tracks(o.scene, n)
+    cam = bpy.data.objects.new('camera', bpy.data.cameras.new('camera'))
+    link(context, cam)
+    cam['ww_kind'] = 'camera'
+    cam.parent = start
+    d = cam.data
+    d.sensor_fit, d.sensor_height, d.clip_start, d.clip_end = 'VERTICAL', 24, 1, 200000
+    setattr(d, 'display_size' if NEW else 'draw_size', 60)
+    r = np.einsum('ij,njk->nik', BACK[:3, :3], look(c['place'], c['at'], c['roll']))
+    keys(cam, 'location', to_blender(c['place']), .05)
+    keys(cam, 'rotation_euler', angles(r), .0003)
+    keys(d, 'lens', 12 / np.tan(np.radians(np.clip(c['angle'], 1, 170)) / 2), .01)
+    context.scene.camera = cam
+    return cam
+
+
+def activate(context, obj):
+    for x in context.scene.objects:
+        x.select_set(x == obj) if NEW else setattr(x, 'select', x == obj)
+    if NEW:
+        context.view_layer.objects.active = obj
+    else:
+        context.scene.objects.active = obj
+
+
+def make_bones(context, o, actor, name, first):
+    """A skeleton at the place of the actor, with a skin that hangs on it."""
+    parts = o.models_for(actor['ww_name'], name)
+    if not parts:
+        raise Oops('the model of %s was not found, so I don\'t know its bones' % actor['ww_name'])
+    for model, _ in parts:
+        model.mesh()
+    skeleton = bn.Skeleton(parts[0][0])
+    arm = bpy.data.objects.new(actor['ww_name'] + ' bones', bpy.data.armatures.new(actor['ww_name'] + ' bones'))
+    link(context, arm)
+    activate(context, arm)
+    bpy.ops.object.mode_set(mode='EDIT')
+    names, edit = [], arm.data.edit_bones
+    made = [None] * len(skeleton.parent)
+    for j in skeleton.order():
+        b = made[j] = edit.new(parts[0][0].joint_names[j] or 'bone %d' % j)
+        b.head, b.tail = (0, 0, 0), (0, skeleton.long[j], 0)
+        b.matrix = Matrix((BACK @ skeleton.rest[j]).tolist())
+        if skeleton.parent[j] >= 0:
+            b.parent = made[skeleton.parent[j]]
+            if parts[0][0].alone[j]:
+                if hasattr(b, 'inherit_scale'):
+                    b.inherit_scale = 'NONE'
+                else:
+                    b.use_inherit_scale = False
+    names = [b.name for b in made]
+    bpy.ops.object.mode_set(mode='OBJECT')
+    arm['ww_kind'], arm['ww_name'], arm['ww_scene'] = 'bones', actor['ww_name'], context.scene.ww_text
+    arm['ww_bones'], arm['ww_model'], arm['ww_first'] = json.dumps(names), name or '', first
+    if NEW:
+        arm.data.display_type, arm.show_in_front = 'STICK', True
+    else:
+        arm.data.draw_type, arm.show_x_ray = 'STICK', True
+    arm.parent = actor
+    points, weights = skeleton.skin(parts)
+    mesh = body(o, actor, name)[0] and actor.data.copy()
+    for k in ('ww_mesh', 'ww_of'):
+        if k in mesh:
+            del mesh[k]
+    mesh.vertices.foreach_set('co', to_blender(points).astype(np.float32).ravel())
+    skin = bpy.data.objects.new(actor['ww_name'] + ' skin', mesh)
+    link(context, skin)
+    skin['ww_kind'], skin['ww_name'], skin.parent, skin.hide_select = 'skin', actor['ww_name'], arm, True
+    groups, same = [skin.vertex_groups.new(name=n) for n in names], {}
+    for i, w in enumerate(weights):
+        for j, k in w:
+            same.setdefault((j, k), []).append(i)
+    for (j, k), v in same.items():
+        groups[j].add(v, k, 'ADD')
+    m = skin.modifiers.new('bones', 'ARMATURE')
+    m.object = arm
+    return arm, skeleton
+
+
+def rest_of(arm):
+    """How the bones really lie in Blender, in the directions of the game."""
+    return [bn.rigid(SWAP @ np.array(arm.data.bones[n].matrix_local, float)) for n in json.loads(arm['ww_bones'])]
+
+
+def pose_keys(arm, m, first):
+    """Gives every bone its keys. m: own matrices [bone, frame, 4, 4]"""
+    for n, a in zip(json.loads(arm['ww_bones']), m):
+        b = arm.pose.bones[n]
+        b.rotation_mode = 'QUATERNION'
+        size, turn, place = bn.apart(a)
+        keys(b, 'rotation_quaternion', bn.quaternions(turn), .0003, first, arm)
+        for path, v, limit, usual in (('location', place, .01, 0), ('scale', size, .001, 1)):
+            if np.abs(v - usual).max() > limit:
+                keys(b, path, v, limit, first, arm)
+
+
+def read_pose(context, arm, first, last):
+    """Where all bones are at every frame, with everything that pulls at them: [frame, bone, 4, 4]"""
+    scene, names = context.scene, json.loads(arm['ww_bones'])
+    out, old = np.empty((last - first + 1, len(names), 4, 4)), scene.frame_current
+    BUSY[0] = True
+    try:
+        for f in range(first, last + 1):
+            scene.frame_set(f)
+            a = arm.evaluated_get(context.evaluated_depsgraph_get()) if NEW else arm
+            own = SWAP @ np.array(arm.matrix_local, float)
+            for i, n in enumerate(names):
+                out[f - first, i] = own @ np.array(a.pose.bones[n].matrix, float)
+    finally:
+        BUSY[0] = False
+        scene.frame_set(old)
+    return out
+
+
+def keep_bones(scene):
+    """The skeletons are work of the user, so they stay when the scene is read again. Gives them to the new actors."""
+    for arm in [b for b in tagged(scene, 'bones')]:
+        actor = next((a for a in tagged(scene, 'actor') if a['ww_name'] == arm['ww_name']), None)
+        if arm.get('ww_scene') == scene.ww_text and actor:
+            arm.parent = actor
+
+
+def forget(scene):
+    for o in [o for o in scene.objects if o.get('ww_kind') in ('actor', 'camera', 'start')]:
+        mesh = o.data if o.type == 'MESH' else None
+        bpy.data.objects.remove(o, do_unlink=True)
+        if mesh and not mesh.users:
+            bpy.data.meshes.remove(mesh)
+    for m in [m for m in bpy.data.meshes if m.get('ww_of') and not m.users]:
+        bpy.data.meshes.remove(m)
+
+
+def keep_text(scene, text):
+    """Remembers how the text was when it was read, so only what was moved gets written."""
+    t = bpy.data.texts.get(scene.ww_base) if scene.ww_base else None
+    t = t or bpy.data.texts.new('cutscene as opened')
+    t.from_string(text)
+    t.use_fake_user = True
+    scene.ww_base = t.name
+
+
+def views(context):
+    """The maps are thousands of units big, so the views have to see far."""
+    for screen in bpy.data.screens:
+        for area in screen.areas:
+            for v in area.spaces:
+                if v.type == 'VIEW_3D':
+                    v.clip_start, v.clip_end = 1, 200000
+                    if NEW:
+                        v.shading.color_type = 'TEXTURE'
+                    else:
+                        v.show_textured_solid = True
+
+
+def open_scene(context, path):
+    scene = context.scene
+    NOW.pop(path, None)
+    o = NOW[path] = Open(path, scene.ww_game)
+    old = tagged(scene, 'start')
+    where = matrix(old[0]) if old else None
+    forget(scene)
+    scene.ww_text = path
+    scene.render.fps, scene.render.fps_base = 30, 1
+    scene.frame_start, scene.frame_end = 0, o.scene.length
+    scene.ww_length = str(o.scene.length)
+    keep_text(scene, o.text)
+    start = make_empty(context, 'start of the scene', 'ARROWS', 100)
+    start['ww_kind'] = 'start'
+    if where is not None:
+        place(start, where)
+    n = o.scene.length + 1
+    BUSY[0] = True
+    try:
+        for p in o.scene.actors():
+            make_actor(context, o, p, start, n)
+        if o.scene.camera():
+            make_camera(context, o, start, n)
+    finally:
+        BUSY[0] = False
+    keep_bones(scene)
+    views(context)
+    scene.frame_set(0)
+    show(scene, 0)
+    return o
+
+
+def place(obj, m):
+    obj.location = m[:3, 3]
+    obj.rotation_euler = angles(m[None, :3, :3])[0]
+
+
+# ------------------------------------------------------------------------------- from Blender to the scene
+
+def camera_at(scene, step):
+    """Markers can switch between cameras, like always in Blender."""
+    m = [x for x in scene.timeline_markers if x.camera and x.frame <= step]
+    if m:
+        return max(m, key=lambda x: x.frame).camera
+    m = [x for x in scene.timeline_markers if x.camera]
+    return min(m, key=lambda x: x.frame).camera if m else scene.camera
+
+
+def view_angle(context, cam):
+    r = context.scene.render
+    if NEW:
+        now = context.evaluated_depsgraph_get()
+        p = cam.evaluated_get(now).calc_matrix_camera(now, x=r.resolution_x, y=r.resolution_y, scale_x=r.pixel_aspect_x, scale_y=r.pixel_aspect_y)
+    else:
+        p = cam.calc_matrix_camera(r.resolution_x, r.resolution_y, r.pixel_aspect_x, r.pixel_aspect_y)
+    return 2 * math.degrees(math.atan(1 / p[1][1]))
+
+
+def look_through(context, n):
+    """Where everything is at every step, in the numbers of the game."""
+    scene = context.scene
+    start = tagged(scene, 'start')
+    if len(start) != 1:
+        raise Oops('there should be exactly one "start of the scene"')
+    actors = {}
+    for obj in tagged(scene, 'actor'):
+        if obj['ww_name'] in actors:
+            raise Oops('there are two objects for "%s". Delete the copy, and use "New actor" for a new one' % obj['ww_name'])
+        actors[obj['ww_name']] = obj
+    all_m = {k: np.empty((n, 4, 4)) for k in actors}
+    cam_m, cam_v = np.empty((n, 4, 4)), np.empty(n)
+    old, wm = scene.frame_current, context.window_manager
+    BUSY[0] = True
+    wm.progress_begin(0, n)
+    try:
+        for i in range(n):
+            scene.frame_set(i)
+            back = np.linalg.inv(matrix(start[0]))
+            for k, obj in actors.items():
+                all_m[k][i] = back @ matrix(obj)
+            cam = camera_at(scene, i)
+            if cam is None or cam.type != 'CAMERA':
+                raise Oops('the scene has no camera')
+            cam_m[i] = back @ matrix(cam)
+            cam_v[i] = view_angle(context, cam)
+            if i % 50 == 0:
+                wm.progress_update(i)
+    finally:
+        wm.progress_end()
+        BUSY[0] = False
+        scene.frame_set(old)
+    return actors, all_m, cam_m, cam_v
+
+
+def actor_numbers(m, near):
+    g = np.einsum('ij,njk,kl->nil', SWAP, m, BACK)
+    size = np.linalg.norm(g[:, :3, :3], axis=1)
+    r = g[:, :3, :3] / np.maximum(size, 1e-9)[:, None, :]
+    # something of size 0 has no direction, so it keeps the one from before or after
+    good = np.nonzero(size.min(axis=1) > .001)[0]
+    if not len(good):
+        return g[:, :3, 3], np.repeat(near[None], len(m), 0), size
+    r = r[good[np.maximum(np.searchsorted(good, np.arange(len(m)), 'right') - 1, 0)]]
+    turn = np.degrees(angles(r, np.radians(near)))
+    return g[:, :3, 3], turn, size
+
+
+def camera_numbers(m, away):
+    g = np.einsum('ij,njk->nik', SWAP, m)
+    r = g[:, :3, :3] / np.maximum(np.linalg.norm(g[:, :3, :3], axis=1), 1e-9)[:, None, :]
+    eye, ahead = g[:, :3, 3], -r[:, :, 2]
+    # straight up or down has no roll in the game, so look a tiny bit to the side
+    steep = np.hypot(ahead[:, 0], ahead[:, 2]) < .002
+    if steep.any():
+        ahead = ahead + np.where(steep[:, None], r[:, :, 1] * np.sign(-ahead[:, 1:2]) * .002, 0)
+        ahead /= np.linalg.norm(ahead, axis=1)[:, None]
+    at = eye + ahead * away[:, None]
+    flat = look(eye, at, np.zeros(len(eye)))
+    x = np.einsum('nij,nik->njk', flat, r)
+    roll = np.degrees(np.unwrap(np.arctan2(x[:, 1, 0], x[:, 0, 0])))
+    return eye, at, np.where(np.abs(roll) < .002, 0, roll)
+
+
+def turned(a, b):
+    """The angle between turns, in degrees."""
+    m = [models.matrices(np.ones((len(x), 3)), np.radians(x), np.zeros((len(x), 3)))[:, :3, :3] for x in (a, b)]
+    t = np.einsum('nij,nij->n', *m)
+    return np.degrees(np.arccos(np.clip((t - 1) / 2, -1, 1)))
+
+
+def write_scene(context, o):
+    """Compares Blender with the text as it was opened, and writes what was moved. Gives the names of these things."""
+    scene = context.scene
+    n = scene.frame_end + 1
+    if n < 2:
+        raise Oops('the scene needs an end. Set it in the timeline')
+    base_text = bpy.data.texts.get(scene.ww_base)
+    if base_text is None:
+        raise Oops('the text "cutscene as opened" is gone. Please open the scene again')
+    base = sc.Scene(base_text.as_string(), o.files)
+    now = sc.Scene(ce.read(o.path).decode('utf-8'), o.files)
+    actors, all_m, cam_m, cam_v = look_through(context, n)
+    before, changed = now.begin(), []
+    longer = scene.frame_end - int(scene.ww_length)
+    if longer:
+        now.set_length(now.length + longer)
+        changed.append('the length')
+    for name, m in all_m.items():
+        old, part = base.part('actor', name), now.part('actor', name)
+        if not old or not part:
+            raise Oops('"%s" is not in the text any more. Please open the scene again' % name)
+        was = {g: base.track(old, g, n) for g in ('position', 'turn', 'size')}
+        end = min(part.end, n - 1) + 1
+        new = dict(zip(('position', 'turn', 'size'), actor_numbers(m, was['turn'][0][0])))
+        # some things in the game have a size below zero, which mirrors them. That can't be shown, so it's kept
+        minus = (was['size'][0] < 0).any()
+        did = False
+        for g, limit in (('position', .3), ('turn', .15), ('size', .004)):
+            a, first, _ = was[g]
+            first = first or 0
+            if g != 'position' and minus:
+                continue
+            d = turned(new[g], a) * (np.minimum(new['size'], was['size'][0]).min(axis=1) > .001) if g == 'turn' else np.abs(new[g] - a).max(axis=1)
+            if not (d[first:end] > limit).any():
+                continue
+            if first and (np.abs(new[g][:first] - new[g][first]).max() > limit):
+                first = 0
+            now.write(part, g, new[g], first, {'position': .1, 'turn': .05, 'size': .001}[g])
+            did = True
+        if did:
+            changed.append(name)
+    old, part = camera_tracks(base, n), now.camera()
+    if part:
+        away = np.linalg.norm(old['at'] - old['place'], axis=1)
+        cuts = [0] + sc.find_cuts(np.concatenate([cam_m[:, :3, 3], cam_m[:, :3, 2] * 300], 1), .1) + [n]
+        for s, e in zip(cuts, cuts[1:]):
+            away[s:e] = min(max(np.median(away[s:e]), 100), 5000)
+        eye, at, roll = camera_numbers(cam_m, away)
+        r_old, r_new = look(old['place'], old['at'], old['roll']), look(eye, at, roll)
+        d = np.degrees(np.arccos(np.clip((np.einsum('nij,nij->n', r_old, r_new) - 1) / 2, -1, 1)))
+        end = min(part.end, n - 1) + 1
+        f = old['first']
+        if ((np.abs(eye - old['place']).max(axis=1) > .3) | (d > .12) | (np.abs(cam_v - old['angle']) > .1))[f:end].any():
+            for g, a, limit in (('view angle', cam_v[:, None], .03), ('roll', roll[:, None], .04), ('look at', at, .1), ('position', eye, .1)):
+                now.write(part, g, a, 0, limit)
+            changed.append('the camera')
+    if not changed:
+        return []
+    now.clean(before)
+    text = now.text(o.title, o.more)
+    save_text(o, text)
+    keep_text(scene, text)
+    scene.ww_length = str(now.length)
+    o.read()
+    return changed
+
+
+def save_text(o, text):
+    """The text from before is always kept."""
+    safe = os.path.join(o.folder, 'older texts')
+    if not os.path.isdir(safe):
+        os.makedirs(safe)
+    base, i = os.path.splitext(os.path.basename(o.path))[0], 1
+    while os.path.exists(os.path.join(safe, '%s %d.txt' % (base, i))):
+        i += 1
+    ce.write(os.path.join(safe, '%s %d.txt' % (base, i)), ce.read(o.path))
+    ce.write(o.path, text.encode('utf-8'))
+
+
+def change_text(context, o, change):
+    """Does the same change to the text and to the copy that is used to see what was moved."""
+    base = bpy.data.texts.get(context.scene.ww_base)
+    if base is None:
+        raise Oops('the text "cutscene as opened" is gone. Please open the scene again')
+    out = []
+    for text in (ce.read(o.path).decode('utf-8'), base.as_string()):
+        s = sc.Scene(text, o.files)
+        change(s)
+        out.append(s.text(o.title, o.more))
+    save_text(o, out[0])
+    keep_text(context.scene, out[1])
+    o.read()
+
+
+# ------------------------------------------------------------------------------- maps
+
+def start_point(arc, stb):
+    """Where a scene starts in a map: the list of events in Stage.arc knows it."""
+    b = next((f['data'] for f in arc.real() if f['name'].lower() == 'event_list.dat'), None)
+    if not b:
+        return None
+    b = ce.unpack_yaz0(b)
+    h = get('>14I', b)
+
+    def word(o):
+        return b[o:o + 32].split(b'\0')[0].decode('latin1').lower()
+    for i in range(h[5]):
+        k, found = get('>I', b, h[4] + 0x50 * i + 0x38)[0], {}
+        while k < h[7] and len(found) < 50:
+            d = h[6] + 0x40 * k
+            kind, at, size, k = get('>4I', b, d + 0x24)
+            found[word(d)] = kind, at, size
+        name = found.get('filename')
+        if not name or b[h[12] + name[1]:].split(b'\0')[0].decode('latin1').lower() != stb.lower():
+            continue
+        p, a = found.get('offsetpos'), found.get('offsetangy')
+        p = get('>3f', b, h[8] + 4 * p[1]) if p else (0, 0, 0)
+        a = get('>f', b, h[8] + 4 * a[1])[0] if a else 0
+        m = models.matrices(np.ones((1, 3)), np.radians([[0, a, 0]]), np.array([p], float))[0]
+        return SWAP.T @ m @ SWAP
+    return None
+
+
+def room_place(stage, name):
+    """Rooms of the sea have their own place."""
+    m = re.match(r'room(\d+)\.arc$', name, re.I)
+    b = next((f['data'] for f in stage.real() if f['name'].lower() == 'stage.dzs'), None) if stage else None
+    if not m or not b:
+        return np.eye(4)
+    b = ce.unpack_yaz0(b)
+    for i in range(get('>I', b)[0]):
+        tag, n, at = get('>4sII', b, 4 + 12 * i)
+        for k in range(n if tag == b'MULT' else 0):
+            x, z, a, room = get('>ffhB', b, at + 12 * k)
+            if room == int(m.group(1)):
+                g = models.matrices(np.ones((1, 3)), np.array([[0, a * math.pi / 32768, 0]]), np.array([[x, 0, z]]))[0]
+                return SWAP.T @ g @ SWAP
+    return np.eye(4)
+
+
+# ------------------------------------------------------------------------------- buttons
+
+class Button:
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        try:
+            r = self.go(context)
+        except (Oops, OSError) as e:
+            s = str(e)
+            self.report({'ERROR'}, s[:1].upper() + s[1:] + '.')
+            return {'CANCELLED'}
+        if r:
+            self.report({'INFO'}, r)
+        return {'FINISHED'}
+
+
+class Openable(Button):
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene.ww_text)
+
+    def now(self, context):
+        o = opened(context.scene)
+        if not o:
+            raise Oops('the text of the scene is gone. Please open it again')
+        return o
+
+
+@props
+class WW_OT_open(Button, bpy.types.Operator):
+    """Opens a cutscene: a Demo .arc file of the game, or the text in a folder that was made from one"""
+    bl_idname = 'ww.open'
+    bl_label = 'Open a cutscene'
+    filepath = StringProperty(subtype='FILE_PATH')
+    filter_glob = StringProperty(default='*.arc;*.txt', options={'HIDDEN'})
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def go(self, context):
+        path = os.path.abspath(bpy.path.abspath(self.filepath))
+        if path.lower().endswith('.arc'):
+            folder = os.path.splitext(path)[0] + ' cutscene'
+            if not os.path.isdir(folder):
+                folder = ce.open_arc(path)
+            path = folder
+        if os.path.isdir(path):
+            t = sorted(n for n in os.listdir(path) if n.lower().endswith('.txt') and not n.startswith('.'))
+            if not t:
+                raise Oops('there is no text of a cutscene in that folder')
+            path = os.path.join(path, t[0])
+        if not path.lower().endswith('.txt') or not os.path.isfile(path):
+            raise Oops('please pick a Demo .arc file, or the text of a cutscene')
+        o = open_scene(context, path)
+        return 'Opened %s, %.1f seconds' % (o.title, o.scene.length / sc.FPS)
+
+
+class WW_OT_again(Openable, bpy.types.Operator):
+    """Reads the text and the files again, after you changed them outside of Blender. Moves you haven't saved are lost"""
+    bl_idname = 'ww.again'
+    bl_label = 'Read the text again'
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def go(self, context):
+        f = context.scene.frame_current
+        open_scene(context, bpy.path.abspath(context.scene.ww_text))
+        context.scene.frame_set(f)
+
+
+class WW_OT_save(Openable, bpy.types.Operator):
+    """Writes everything you moved into the text and makes the new .arc file for the game"""
+    bl_idname = 'ww.save'
+    bl_label = 'Save for the game'
+
+    def go(self, context):
+        o = self.now(context)
+        changed = write_scene(context, o)
+        out = ce.save_arc(o.folder)
+        many = ', '.join(changed[:6]) + (' and %d more' % (len(changed) - 6) if len(changed) > 6 else '')
+        return 'Saved %s. Moved: %s' % (out, many or 'nothing')
+
+
+@props
+class WW_OT_map(Openable, bpy.types.Operator):
+    """Shows a map of the game (Room .arc files in files/res/Stage) and puts the scene in the right place of it"""
+    bl_idname = 'ww.map'
+    bl_label = 'Show a map'
+    filepath = StringProperty(subtype='FILE_PATH')
+    directory = StringProperty(subtype='DIR_PATH')
+    files = CollectionProperty(type=bpy.types.OperatorFileListElement)
+    filter_glob = StringProperty(default='*.arc', options={'HIDDEN'})
+    only_place = BoolProperty(name='Only the right place', description="Don't load the map, only move the scene to its place in it. For when you have your own map open")
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def go(self, context):
+        o = self.now(context)
+        names = [f.name for f in self.files if f.name] or [os.path.basename(self.filepath)]
+        folder = self.directory or os.path.dirname(self.filepath)
+        s = os.path.join(folder, 'Stage.arc')
+        stage = ce.Arc(ce.read(s)) if os.path.isfile(s) else None
+        stb = os.path.splitext(os.path.basename(o.path))[0] + '.stb'
+        spot = start_point(stage, stb) if stage else None
+        if spot is not None:
+            place(tagged(context.scene, 'start')[0], spot)
+        count = 0
+        for n in names if not self.only_place else []:
+            arc, m = ce.Arc(ce.read(os.path.join(folder, n))), room_place(stage, n)
+            for f in arc.real():
+                if re.match(r'model\d*\.b[dm][dl]$', f['name'].lower()):
+                    model = models.Model(ce.unpack_yaz0(f['data']))
+                    parts = [(model, None)]
+                    title = '%s %s' % (os.path.splitext(n)[0], os.path.splitext(f['name'])[0])
+                    obj = bpy.data.objects.new(title, make_mesh(title, parts, [model.mesh()]))
+                    link(context, obj)
+                    obj['ww_kind'] = 'map'
+                    obj.hide_select = True
+                    place(obj, m)
+                    count += 1
+        if not count and not self.only_place:
+            raise Oops('there is no map in that file. Pick a Room file, like Room0.arc')
+        if spot is None:
+            return 'This map doesn\'t say where %s starts. If it looks wrong, move "start of the scene"' % stb
+        return 'The scene is in its place now'
+
+
+# Blender forgets the words in a list if nobody else keeps them
+LISTS = {}
+
+
+def model_items(self, context):
+    o = opened(context.scene)
+    LISTS['model'] = v = [(f['name'],) * 2 + ('',) for f in sorted(o.arc.real(), key=lambda f: f['name']) if f['name'][-4:].lower() in ('.bdl', '.bmd')] if o else []
+    return v or [('-', 'no models in this scene', '')]
+
+
+def move_items(self, context):
+    o = opened(context.scene)
+    LISTS['move'] = v = [(f['name'],) * 2 + ('',) for f in sorted(o.arc.real(), key=lambda f: f['name']) if f['name'].lower().endswith('.bck')] if o else []
+    return v or [('-', 'no movements here', '')]
+
+
+def next_items(self, context):
+    o, obj = opened(context.scene), context.object
+    if not obj or obj.get('ww_name') != 'Link':
+        return move_items(self, context)
+    LISTS['link'] = v = [('%d' % i, n, '') for i, n in sorted(o.more.mine.items(), key=lambda x: x[1]) if n.endswith('.bck')] if o and o.more else []
+    return v or [('-', 'the movements of Link were not found', '')]
+
+
+PLAY = [('loop', 'Again and again', ''), ('hold the end', 'Once, then hold the end', ''), ('once', 'Once, then on from the start', ''), ('back and forth', 'Back and forth', '')]
+
+
+@props
+class WW_OT_actor(Openable, bpy.types.Operator):
+    """Puts a new actor at the 3D cursor. Your own models go into the folder "files to add" first"""
+    bl_idname = 'ww.actor'
+    bl_label = 'New actor'
+    model = EnumProperty(name='Model', items=model_items)
+    movement = EnumProperty(name='Movement', items=move_items)
+    play = EnumProperty(name='Play it', items=PLAY)
+    speed = FloatProperty(name='Speed', default=1, min=0, max=10)
+    still = BoolProperty(name='Without a movement')
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def go(self, context):
+        o = self.now(context)
+        if self.model == '-':
+            raise Oops('there are no models in this scene. Put one into the folder "files to add" and press "Read the text again"')
+        names = {p.name for p in o.scene.actors()}
+        if len(names) >= 32:
+            raise Oops('a scene can have only 32 actors')
+        name = next('d_act%d' % i for i in range(1, 99) if 'd_act%d' % i not in names)
+        cursor = context.scene.cursor.location if NEW else context.scene.cursor_location
+        start = tagged(context.scene, 'start')[0]
+        p = SWAP @ np.linalg.inv(matrix(start)) @ np.array(list(cursor) + [1.])
+        line = 'position %.2f %.2f %.2f | turn 0 0 0 | size 1 1 1 | model %s' % (p[0], p[1], p[2], self.model)
+        if not self.still and self.movement != '-':
+            line += ' | movement %s | play %s | frame runs %g' % (self.movement, self.play, 30 * self.speed)
+        paras = [ce.command_data('actor', x.strip(), o.files) for x in line.split('|')]
+
+        def change(s):
+            last = max([i for i, x in enumerate(s.parts) if x.kind == 'actor'] or [len(s.parts) - 1])
+            s.parts.insert(last + 1, sc.Part(b'JACT', 0, name.encode() + b'\0', [(0x80, paras), (2, s.length), (0, 0)]))
+        change_text(context, o, change)
+        obj = make_actor(context, o, o.scene.part('actor', name), start, o.scene.length + 1)
+        activate(context, obj)
+        show(context.scene, context.scene.frame_current)
+        return 'Made %s' % name
+
+
+def start_movement(context, o, name, step, movement, play, speed):
+    """Writes into the text that an actor does a movement from this step on. Link's is a number."""
+    words = ['play ' + play, 'frame runs %g' % (30 * speed)]
+    if name != 'Link':
+        words.insert(0, 'movement ' + movement)
+    paras = [ce.command_data('actor', w, o.files) for w in words]
+
+    def change(s):
+        part = s.part('actor', name)
+        if part is None:
+            raise Oops('"%s" is not in the text' % name)
+        if step > part.end:
+            raise Oops('%s is already gone at this moment' % name)
+        new = list(paras)
+        if name == 'Link':
+            # his movement is a number in a list, together with his face and his eyes, which stay
+            old = [d for at, c, d in part.commands() if c == 0x81 and at <= step and ' [medium' in (ce.extra_text(d, s.files) or '')[:18]]
+            if not old:
+                raise Oops('Link has no movement before this moment, so I don\'t know his face and hands. Start later')
+            t = re.sub(r'(\[medium(?: list)?: )\d+', r'\g<1>' + movement, ce.extra_text(old[-1], s.files), 1)
+            new = [ce.command_data('actor', 'movement 0x200', s.files), ce.command_data('actor', t, s.files)] + new
+        codes = {c for c, _ in new}
+        for x in part.lines:
+            if x[0] == step and x[1] == 0x80:
+                x[2] = [p for p in x[2] if p[0] not in codes and p[0] >> 5 not in {c >> 5 for c in codes if c > 255}]
+        part.add(step, new, first=False)
+    change_text(context, o, change)
+
+
+@props
+class WW_OT_move(Openable, bpy.types.Operator):
+    """The selected actor starts another movement at this moment of the scene"""
+    bl_idname = 'ww.move'
+    bl_label = 'Movement from here on'
+    movement = EnumProperty(name='Movement', items=next_items)
+    play = EnumProperty(name='Play it', items=PLAY)
+    speed = FloatProperty(name='Speed', default=1, min=0, max=10)
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene.ww_text) and context.object is not None and context.object.get('ww_kind') == 'actor'
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def go(self, context):
+        o, name, step = self.now(context), context.object['ww_name'], context.scene.frame_current
+        if self.movement == '-':
+            raise Oops('there are no movements to choose from')
+        start_movement(context, o, name, step, self.movement, self.play, self.speed)
+        show(context.scene, step)
+        return '%s starts a new movement at %.2f seconds' % (name, step / sc.FPS)
+
+
+@props
+class WW_OT_bones(Openable, bpy.types.Operator):
+    """Gives the selected actor bones you can turn, so you can change its movement or make a new one"""
+    bl_idname = 'ww.bones'
+    bl_label = 'Pose it yourself'
+    start = EnumProperty(name='Start with', items=[('now', 'What it does now', 'The movement it does at this moment of the scene'),
+                                                   ('other', 'Another movement', 'It begins at this moment of the scene'),
+                                                   ('still', 'No movement', 'Only the bones. You begin at this moment of the scene')])
+    movement = EnumProperty(name='Movement', items=next_items)
+
+    @classmethod
+    def poll(cls, context):
+        return WW_OT_move.poll(context)
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def draw(self, context):
+        self.layout.prop(self, 'start')
+        if self.start == 'other':
+            self.layout.prop(self, 'movement')
+
+    def go(self, context):
+        o, actor, scene = self.now(context), context.object, context.scene
+        name, step = actor['ww_name'], scene.frame_current
+        if bones_of(scene, name):
+            raise Oops('%s has bones already. To begin again, delete "%s" first' % (name, bones_of(scene, name).name))
+        states = o.plays.get(name) or []
+        i = max([k for k, s in enumerate(states) if s[0] <= step] or [0])
+        if not states:
+            raise Oops('%s has no model' % name)
+        state = states[i]
+        model = state[1] or next((s[1] for s in states if s[1]), None)
+        first, frames, move = step, [0], None
+        if self.start == 'now':
+            move = o.movement(state[2])
+            if move is None:
+                raise Oops('%s does no movement at this moment. Choose "No movement" to begin from nothing' % name)
+            # from where this movement began, as long as it runs in the scene, but only one round of it
+            while i and states[i - 1][2] == state[2] and states[i - 1][3:] == state[3:]:
+                i -= 1
+            first = states[i][0]
+            end = next((s[0] for s in states if s[0] > first and s[2:] != state[2:]), o.scene.part('actor', name).end + 1)
+            how, speed = state[4][0], state[4][1]
+            n = min(end - first, int(round(move.length / speed * sc.FPS)) + 1) if how == 3 and speed > 0 else end - first
+            frames = [o.scene.frame(state, first + k, move.length) for k in range(max(min(n, scene.frame_end + 1 - first), 1))]
+            if how == 3 and speed > 0 and len(frames) > 1 and frames[-1] < frames[-2]:
+                frames[-1] = move.length
+        elif self.start == 'other':
+            m = self.movement
+            move = o.movement(int(m) if name == 'Link' and m.isdigit() else m)
+            if move is None:
+                raise Oops('this movement can\'t be read')
+            frames = range(move.length + 1)
+        for skin in tagged(scene, 'skin'):
+            if skin['ww_name'] == name and skin.parent is None:
+                bpy.data.objects.remove(skin, do_unlink=True)
+        arm, skeleton = make_bones(context, o, actor, model, first)
+        BUSY[0] = True
+        try:
+            pose_keys(arm, skeleton.to_bones(move, frames, rest_of(arm)), first)
+        finally:
+            BUSY[0] = False
+        bpy.ops.object.mode_set(mode='POSE')
+        scene.frame_set(step)
+        show(scene, step)
+        return 'You can turn the bones of %s now. Its movement begins at %.2f seconds' % (name, first / sc.FPS)
+
+
+@props
+class WW_OT_bck(Openable, bpy.types.Operator):
+    """Saves what the bones do as a movement of the game (.bck) and lets the actor use it in the scene"""
+    bl_idname = 'ww.bck'
+    bl_label = 'Save the movement'
+    title = StringProperty(name='Name', default='my_move', description='Letters, numbers and _')
+    play = EnumProperty(name='Play it', items=PLAY, default='hold the end')
+
+    @classmethod
+    def poll(cls, context):
+        return bool(context.scene.ww_text) and context.object is not None and context.object.get('ww_kind') in ('bones', 'actor') and \
+            bones_of(context.scene, context.object['ww_name']) is not None
+
+    def invoke(self, context, event):
+        arm = bones_of(context.scene, context.object['ww_name'])
+        self.title = arm.get('ww_title') or 'my_' + (re.sub(r'\W', '', arm['ww_name'].lower()) or 'move')
+        self.play = arm.get('ww_play') or 'hold the end'
+        return context.window_manager.invoke_props_dialog(self)
+
+    def go(self, context):
+        o, scene = self.now(context), context.scene
+        arm = bones_of(scene, context.object['ww_name'])
+        name, first, last = arm['ww_name'], int(arm['ww_first']), last_frame(arm)
+        title = re.sub(r'\.bck$', '', self.title.strip(), flags=re.I)
+        if not re.match(r'^[a-zA-Z0-9_]{1,40}$', title):
+            raise Oops('the name can only have letters, numbers and _')
+        if last - first < 1:
+            raise Oops('the bones have no keys after %.2f seconds. Go to a later moment, turn some bones and press I' % (first / sc.FPS))
+        parts = o.models_for(name, arm['ww_model'] or None)
+        if not parts or len(parts[0][0].parent) != len(json.loads(arm['ww_bones'])):
+            raise Oops('the model of %s was not found, or it changed since the bones were made' % name)
+        gone = [n for n in json.loads(arm['ww_bones']) if n not in arm.data.bones]
+        if gone:
+            raise Oops('the bone "%s" is gone. The game needs all of them, with their old names' % gone[0])
+        file = title + '.bck'
+        own = os.path.join(o.folder, 'files to add', file)
+        number = next((i for i, n in o.more.mine.items() if n.lower() == file.lower()), None) if name == 'Link' and o.more else None
+        if name == 'Link' and not (o.more and o.more.link_name and o.other(o.more.link_name[:-4])):
+            raise Oops('LkD00.arc and LkD01.arc were not found. Set "Game" to files/res/Object of your game and open the scene again')
+        if number is not None and number not in o.new_link or name != 'Link' and not os.path.exists(own) and o.file(o.arc, file) is not None:
+            raise Oops('the game has a movement with the name %s already. Please take another name' % file)
+        skeleton = bn.Skeleton(parts[0][0])
+        size, turn, spot = skeleton.from_bones(read_pose(context, arm, first, last), rest_of(arm))
+        try:
+            data = skeleton.pack(size, turn, spot, {'loop': 2, 'hold the end': 0, 'once': 1, 'back and forth': 4}[self.play])
+        except (ValueError, struct.error):
+            raise Oops('this movement is too long for one file. Make two shorter ones')
+        if name == 'Link':
+            if len(data) > ce.LINK_ROOM:
+                raise Oops('this movement needs %d KB, and the game has only %d KB for one movement of Link. Make it shorter' % (len(data) // 1024 + 1, ce.LINK_ROOM // 1024))
+            safe = os.path.join(o.folder, 'original', 'Link')
+            if not os.path.isdir(safe):
+                os.makedirs(safe)
+                ce.write(os.path.join(safe, o.more.link_name), next(ce.read(f) for p in o.places for f in
+                         (os.path.join(p, o.more.link_name), os.path.join(p, 'res', 'Object', o.more.link_name), os.path.join(p, 'files', 'res', 'Object', o.more.link_name)) if os.path.isfile(f)))
+            if number is None:
+                arc = ce.Arc(ce.read(os.path.join(safe, o.more.link_name)))
+                number = max([f['id'] for f in arc.real()] + [arc.next_id - 1] + list(o.new_link)) + 1
+            own = os.path.join(o.folder, 'files for Link', '%d %s' % (number, file))
+        if not os.path.isdir(os.path.dirname(own)):
+            os.makedirs(os.path.dirname(own))
+        ce.write(own, data)
+        arm['ww_title'], arm['ww_play'] = title, self.play
+        # the files are read again, so the text knows the new one
+        fresh = Open(o.path, scene.ww_game)
+        NOW[bpy.path.abspath(scene.ww_text)] = fresh
+        start_movement(context, fresh, name, first, str(number) if name == 'Link' else file, self.play, 1)
+        show(scene, scene.frame_current)
+        return 'Saved %s, %.2f seconds, %d KB. "Save for the game" puts it into the .arc' % (file, (last - first) / sc.FPS, len(data) // 1024 + 1)
+
+
+@props
+class WW_OT_wide(bpy.types.Operator):
+    """Changes the shape of the picture you see through the camera. What the game does stays the same"""
+    bl_idname = 'ww.wide'
+    bl_label = 'Shape of the picture'
+    wide = BoolProperty()
+
+    def execute(self, context):
+        r = context.scene.render
+        r.resolution_x, r.resolution_y, r.resolution_percentage = 854 if self.wide else 640, 480, 100
+        r.pixel_aspect_x = r.pixel_aspect_y = 1
+        return {'FINISHED'}
+
+
+class WW_PT_panel(bpy.types.Panel):
+    bl_label = 'Cutscene editor'
+    bl_idname = 'WW_PT_panel'
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI' if NEW else 'TOOLS'
+    bl_category = 'Wind Waker'
+
+    def draw(self, context):
+        s, l = context.scene, self.layout
+        l.operator('ww.open', icon='FILE_FOLDER' if NEW else 'FILESEL')
+        l.prop(s, 'ww_game')
+        if not s.ww_text:
+            return
+        c = l.column(align=True)
+        c.label(text=os.path.basename(os.path.dirname(s.ww_text)))
+        c.label(text='%.2f of %.2f seconds' % (s.frame_current / 30., s.frame_end / 30.))
+        l.operator('ww.map', icon='WORLD')
+        r = l.row(align=True)
+        r.operator('ww.wide', text='4:3 picture').wide = False
+        r.operator('ww.wide', text='16:9 picture').wide = True
+        c = l.column(align=True)
+        c.operator('ww.actor', icon='OUTLINER_OB_ARMATURE')
+        c.operator('ww.move', icon='ACTION')
+        c = l.column(align=True)
+        c.operator('ww.bones', icon='POSE_HLT')
+        c.operator('ww.bck', icon='EXPORT')
+        l.operator('ww.again', icon='FILE_REFRESH')
+        r = l.row()
+        r.scale_y = 1.6
+        r.operator('ww.save', icon='FILE_TICK')
+
+
+@persistent
+def on_frame(scene, *_):
+    if not BUSY[0] and getattr(scene, 'ww_text', ''):
+        try:
+            show(scene, scene.frame_current)
+        except (Oops, OSError):
+            pass
+
+
+@persistent
+def on_load(*_):
+    NOW.clear()
+
+
+CLASSES = [WW_OT_open, WW_OT_again, WW_OT_save, WW_OT_map, WW_OT_actor, WW_OT_move, WW_OT_bones, WW_OT_bck, WW_OT_wide, WW_PT_panel]
+
+
+def register():
+    for c in CLASSES:
+        bpy.utils.register_class(c)
+    s = bpy.types.Scene
+    s.ww_text = StringProperty(options={'HIDDEN'})
+    s.ww_base = StringProperty(options={'HIDDEN'})
+    s.ww_length = StringProperty(options={'HIDDEN'})
+    s.ww_game = StringProperty(name='Game', subtype='DIR_PATH', description='The folder files/res/Object of your extracted game. '
+                               'Only needed when the cutscene is somewhere else, so Link and the others can be shown')
+    bpy.app.handlers.frame_change_post.append(on_frame)
+    bpy.app.handlers.load_post.append(on_load)
+
+
+def unregister():
+    bpy.app.handlers.frame_change_post.remove(on_frame)
+    bpy.app.handlers.load_post.remove(on_load)
+    for n in ('ww_text', 'ww_base', 'ww_length', 'ww_game'):
+        delattr(bpy.types.Scene, n)
+    for c in reversed(CLASSES):
+        bpy.utils.unregister_class(c)

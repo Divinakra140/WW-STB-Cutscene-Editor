@@ -1,0 +1,16 @@
+# files of the game don't belong here
+*.arc
+*.stb
+*.bck
+*.bdl
+*.bmd
+*.iso
+* cutscene/
+
+# made by make_zips.py
+*.zip
+
+._*
+.DS_Store
+__pycache__/
+*.pyc

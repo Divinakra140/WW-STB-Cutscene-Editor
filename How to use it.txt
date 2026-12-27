@@ -1,0 +1,240 @@
+WW-STB-Cutscene-Editor
+
+This little tool turns the cutscenes of The Wind Waker into plain text and back. You can change
+where people stand, how the camera moves, when a sound plays, and you can add your own actors,
+models and movements. It works on the .stb scenes inside of the Demo .arc files, and a few Stage.arc
+files have one too. The small scenes that are stored in the maps, like opening a door, are not .stb
+files. Winditor can edit those.
+
+You need Python 3, which is free at python.org, and the files of your own copy of the game. They
+are in files/res/Object after you extract the game with Dolphin. The scenes are called Demo01.arc,
+Demo02.arc and so on.
+
+
+There are two ways to work, and you can mix them. You can change the text, which is good for the
+times, the sounds and small things. Or you can open the scene in Blender with the add-on and move
+the camera and the characters there, where you can see them. You can even pose their arms and legs
+and make new movements. That part is further down.
+
+
+The four steps
+
+First, open "Cutscene editor". On Windows you can drop the .arc file right onto it. On a Mac you
+double-click it, drag the .arc file into the window and press Enter. You get a folder like "Demo43
+cutscene" next to the .arc file, with the scene as a text file.
+
+Second, open the text in TextEdit or Notepad, change what you like and save it.
+
+Third, do the same as in the first step, but with the folder. The new .arc file will be in the
+folder "new". If there is a mistake in the text, the tool tells you the line and what is wrong.
+
+Fourth, put the new .arc file in files/res/Object of your extracted game and watch the scene in
+Dolphin. Always keep a copy of the old one. The tool never changes the file you gave it.
+
+It works best when the .arc file is still in the folder of the extracted game. Then the tool also
+finds the words people say, and the names of the movements of Link, and writes them behind a # in
+the text. Everything behind a # is only a note for you.
+
+
+How to read a scene
+
+A scene has parts. Every part is one thing, like the camera, an actor or a sound. A line starts
+with the time in seconds. Behind the time are the changes, with a | between them. Whatever you
+don't mention stays as it was. Every part needs the word end as its last line.
+
+actor "p_zelda"
+   27.67  position z 300 | turn y 60 | movement d43_pz_cut5_wait_l.bck | play loop | frame runs 30
+   48.27  position x 5 | position z 154
+   112.77  end
+
+So Zelda is at one place at 27 seconds, playing a movement again and again, and at 48 seconds she
+stands somewhere else. The times have to go up from line to line.
+
+
+Actors
+
+position is where someone stands, as x, y and z, and y is the height. turn is the direction in
+degrees, and turn y is the one you need the most. size 1 1 1 is the normal size. You can also
+change only one of them, like position y 200.
+
+model is the .bdl file and movement is the .bck file. All the files you can use are in "files in
+it.txt" in the folder "original". play can be once, loop, back and forth or hold the end. frame
+runs 30 plays the movement at normal speed, frame runs 15 at half speed, and frame 0 stands still
+at the first picture.
+
+You can add new actors. Give them a name that starts with d_act, like d_act20, and make sure this
+name isn't in the scene yet. This is all it takes:
+
+actor "d_act20"
+    0.00  position 100 0 300 | turn 0 90 0 | size 1 1 1 | model my_statue.bdl | movement my_wait.bck | play loop | frame runs 30
+   20.00  end
+
+A scene can have up to 32 actors together.
+
+
+Your own models and movements
+
+Put your .bdl, .bck, .btp, .btk or .brk files in the folder "files to add" before you do the third
+step. A file with a new name is added to the .arc, and a file with the same name as an old one
+takes its place. Then use its name in the text. How to make a movement is further down. Don't add
+very big files, because the game doesn't have much memory for a scene.
+
+
+Link
+
+Link is special. His movement is nearly always 0x200, which means that the real one is in his
+extra, like extra 3 [medium: 289 320 302] [small: 0 0]. The first list is his movement, his face
+and his eyes. The numbers you can use are in "Link movements.txt" in the folder "original". The
+second list is his left and right hand, and a third number there blends softly from the movement
+before.
+
+
+The camera
+
+position is where the camera is, and look at is the place it looks at. view angle is how much you
+see, so a smaller number is closer. roll tilts the picture. All places are measured from the point
+where the scene starts, so it helps to copy the position of an actor who is already there.
+
+If you write only numbers, the camera jumps there, like a cut. For a camera that moves, use curves.
+
+
+Curves
+
+A curve is a way from one number to the next. The curves are at the end of the text, below the
+word curves. The time in a curve starts at 0 when the line that uses it begins.
+
+camera "camera"
+    0.00  view angle 50 | roll 0 | position curve 0 1 2 | look at 0 100 0
+   12.00  end
+
+curves
+
+curve 0 points smooth
+    0 -300 | 4 -300 | 8 100 | 12 500
+curve 1 points smooth
+    0 100 | 12 150
+curve 2 points straight
+    0 600 | 12 600
+
+Here the camera goes from x -300 to 500 in 12 seconds and rises a little. The first number of each
+pair is the time and the second one is the value. smooth is a soft way that comes close to the
+points in the middle, but doesn't go exactly through them. straight goes exactly through all of
+them, and steps jumps. The curves have to be numbered 0, 1, 2 and so on without a gap. In a scene
+that has curves already, add yours at the end with the next numbers. Curves work for nearly
+everything, also for the position of an actor.
+
+
+Sounds, words and particles
+
+A sound starts at the fade in, so fade in 0 starts it right away. fade out ends it, and a bigger
+number ends it softer. The names of the sounds and particles are in "names.txt" in the folder
+"program files". The particles of a map only work in the scenes that load them.
+
+text shows words by their number. The words themselves are in another file of the game, so this
+tool can't change them. The line "wait for the text" stops the clock of the whole scene until the
+player has read them. That's why the times don't count the reading.
+
+
+Extra
+
+An extra tells an actor something special. For actors whose name starts with d_act, the number
+says what it is. 4 switches on a flag of the story. 5 gives an item. 6 makes the picture black and
+white. 7 makes the controller rumble, once with a number below 100, and from 100 on until a line
+with 255 stops it. 9 fades with black and 10 with white, where the first number is 0 to go dark
+and 1 to come back, and the second one is how long it takes, with 30 for one second. The other ones
+have pairs, like 0 for a face and then the file for it.
+
+If you see the word raw, it's something this tool doesn't know. Just leave it like it is.
+
+
+Working in Blender
+
+The file "Blender add-on.zip" is an add-on for Blender. It was tested with Blender 2.79 and 4.5.
+Don't unpack it. In Blender 2.79, go to File, User Preferences, Add-ons, Install Add-on from File,
+pick the zip and switch on "WW-STB-Cutscene-Editor". In newer versions it's Edit, Preferences,
+Add-ons, and Install from Disk in the little menu in the corner.
+
+You find it in the 3D view, in the tab "Wind Waker". In Blender 2.79 it's on the left side, and T
+shows and hides that side. In newer versions it's on the right side, and there it's the key N.
+
+Press "Open a cutscene" and pick a Demo .arc file, or the text of a scene you already have. The
+camera and all the actors show up, and they do their movements when you play the scene. If Link or
+Zelda is only a simple figure, the add-on didn't find the model. Then set "Game" to the folder
+files/res/Object of your extracted game and open the scene again.
+
+"Show a map" loads a room of the game around them, like Room0.arc from a folder in files/res/Stage.
+It also reads where the scene starts in that map and puts everything in the right place. If you
+have your own map open in Blender already, pick the same file and check "Only the right place".
+
+Now move things like in every other Blender animation. Go to a time, move the camera or an actor
+and press I to make a key. 30 frames are one second. For another camera, add one, put a marker on
+the timeline and bind the camera to it with Ctrl and B, and the game cuts to it at that moment. To
+make a scene longer or shorter, change the end of the timeline.
+
+"New actor" puts one of the models of the scene at the 3D cursor. For your own model, put it in the
+folder "files to add" and press "Read the text again" first. "Movement from here on" gives the
+selected actor another movement, starting at the time you are at. It works for Link too.
+
+When you are done, press "Save for the game". It writes what you moved into the text and makes the
+new .arc file in the folder "new". Everything you didn't touch stays exactly like it was. The text
+from before is kept in the folder "older texts". If you change the text yourself while the scene is
+open in Blender, save in Blender first and press "Read the text again" afterwards.
+
+To take an actor out again, delete its part in the text. Sounds, words and particles are not shown
+in Blender, so you change those in the text. The eyes and colors can look a bit different from the
+game, because the game mixes several pictures for them.
+
+
+Making your own movements
+
+Moving an actor through the room is one thing, but the arms and legs are in a movement, which is a
+.bck file. The add-on can make those too.
+
+Select an actor, go to the moment where the movement should start, and press "Pose it yourself".
+You can start with what the actor does at that moment, with another movement, or with only the
+bones. Now the actor has a skeleton in Blender. It uses the real bones of the game, so you don't
+have to build or weight anything.
+
+Turn the bones like in every other Blender animation. Select a bone, press R to turn it, and press
+I to make a key. In Blender 2.79, pick LocRotScale in the little menu that opens. The movement
+starts where the skeleton was made and ends with the last key of its bones. If it should repeat,
+the last pose has to be the same as the first one.
+
+You can pull a whole arm or leg by the hand or foot if you add IK in Blender. Select the bone of
+the forearm, press Shift and I, and choose a new empty as the target. The add-on saves where the
+bones really are at every moment, so everything that moves them gets saved.
+
+When you like it, press "Save the movement", give it a name and choose how it plays. The actor uses
+it right away. Then press "Save for the game", like always. You can change the bones later and save
+again with the same name.
+
+The skeleton stays in your Blender file, so save that too. If you want to start over, delete the
+object that ends with "bones". Don't rename or delete single bones, because the game needs all of
+them.
+
+The movements of Link are not in the scene. They are in a shared file, LkD00.arc or LkD01.arc. If
+you made one for him, you find that file next to the new Demo .arc file in the folder "new", and
+both have to go into the game. Put them there before you begin with the next scene, so the next one
+builds on it and nothing gets lost. A movement of Link can't be bigger than 45 KB. That is a lot
+longer than most scenes need, and the add-on tells you if it's too big.
+
+You don't have to use Blender for this. If you work with Maya, the J3D Animation Editor by Tarsa
+can turn a Maya animation into a .bck file. You find it with a guide at
+github.com/tarsa129/j3d-animation-editor. It can also change the numbers of a .bck by hand. Put the
+finished file in "files to add", press "Read the text again" in Blender and choose it for your
+actor. The bones have to be the same ones as in the model, in the same order.
+
+
+Good to know
+
+If you open a scene right in the folder of your extracted game, the folder with your text ends up
+there too. Move it somewhere else before you build a new disc, or the disc gets bigger for nothing.
+
+The tool was tested with all the scenes of the original American game. It turned every one of them
+into text and back, and every one came out exactly the same. It checks this again each time, so
+nothing can get lost without you knowing. It only looks for mistakes in the writing, though. If a
+model is missing its bones or a scene gets too big, you will only see that in the game.
+
+You can also give it a single .stb file, but then you see numbers instead of the file names.
+
+The meaning of all the numbers comes from the people who decompile The Wind Waker. Thank you!
