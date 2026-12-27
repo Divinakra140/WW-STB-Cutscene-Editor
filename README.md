@@ -6,7 +6,7 @@
 
 ## What you need
 
-- You need Python 3, which is free at python.org, and the files of your own copy of the game. There are no game files in here. For the add-on you also need Blender. It was tested with Blender 2.79 and 4.5, and with the American version of the game.
+- You need Python 3, which is free at python.org, and the files of your own copy of the game. There are no game files in here. For the add-on you also need Blender. It was tested with Blender 2.79 and 4.5, and with the USA version of the game.
 
 ## How to start
 
