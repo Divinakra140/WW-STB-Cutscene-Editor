@@ -6,7 +6,8 @@
 
 ## What you need
 
-- You need Python 3, which is free at python.org, and the files of your own copy of the game. There are no game files in here. For the add-on you also need Blender. It was tested with Blender 2.79 and 4.5, and with the American version of the game.
+- You need Python 3, which is free at python.org, and the files of your own copy of the game. There are no game files in here. For the add-on you also need Blender. It was tested with Blender 2.79 and 4.5, and with the USA version of the game.
+- You need to know how to make a cutscene in blender. This tool won't create blender videos for you, it will rely on you to do that part. What this tool does for you is put those blender cutscenes into the game files as compatible archives.
 
 ## How to start
 
@@ -30,4 +31,4 @@
 
 ## Thank you
 
-- The meaning of all the numbers comes from the people who decompile The Wind Waker. You find them at github.com/zeldaret/tww.
+- The meaning of all the numbers within the .stb file came from studying the decompiled main.dol parts that control cutscenes so credits go to the people who decompile The Wind Waker such as LagoLunatic. You find them at [github.com/zeldaret/tww](https://github.com/zeldaret/tww). This tool would not be possible without their hard work and dedication to the project.
