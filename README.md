@@ -37,7 +37,7 @@
 - The code of the game sends the player to some cutscenes, and the name of the map is written in the code, in main.dol or in a .rel file. These are Demo01, 05, 19, 28, 31, 35, 36, 42, 43 and 48. If you want them in another map, that part of the code has to change too.
 - Demo42 and Demo43, before and after the fight with Ganondorf, need the most. Their rain, lightning and blue water only work in the map GTower.
 - Demo21, 23, 34, 41 and 44 have objects in the map that need the event by its name. Keep the name of the event and bring those objects along.
-- This list was made by searching the American version of the game. All the other cutscenes only seem to need changes in the map, but it's possible that something is missing here.
+- This list was made by searching the USA version of the game. All the other cutscenes only seem to need changes in the map in winditor described above, but it's possible that something is missing here.
 
 ## What it can't do yet
 
