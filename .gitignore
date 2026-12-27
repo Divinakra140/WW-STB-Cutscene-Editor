@@ -7,7 +7,8 @@
 *.iso
 * cutscene/
 
-# made by make_zips.py
+# made by make_zips.py, and the zip when it's unpacked here
+/WW-STB-Cutscene-Editor/
 *.zip
 
 ._*

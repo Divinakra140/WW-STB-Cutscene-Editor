@@ -237,4 +237,5 @@ model is missing its bones or a scene gets too big, you will only see that in th
 
 You can also give it a single .stb file, but then you see numbers instead of the file names.
 
-The meaning of all the numbers comes from the people who decompile The Wind Waker. Thank you!
+The meaning of all the STB numbers comes from the people who are decompiling The Wind Waker. Thank
+you!
