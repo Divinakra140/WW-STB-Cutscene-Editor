@@ -13,6 +13,13 @@
 - Download WW-STB-Cutscene-Editor.zip from the Releases page and unpack it. Everything else is explained in the file "How to use it.txt".
 - If you downloaded the source instead, run make_zips.py once. It makes the zip for Blender.
 
+## How to see the map
+
+- A Demo .arc file only has the characters, their movements and the camera. The map is not in it, so at first you see the characters without anything around them.
+- Press "Show a map" in the Blender add-on and pick the room where the scene takes place, like Room0.arc from a folder in files/res/Stage of your extracted game. The map shows up in Blender, and the add-on puts the scene in the right spot. Leave Stage.arc in the same folder, because it says where the scene starts.
+- You have to know which map the scene belongs to. If you pick the wrong one, the add-on tells you that this map doesn't say where the scene starts.
+- This only shows the map. It doesn't change where the scene takes place in the game. For that, you have to change the files of the map, and Winditor is a good place to start.
+
 ## What it can't do yet
 
 - Sounds, words and particles are not shown in Blender, but you can change the sounds and particles in the text. The words people say are in another file of the game. The small scenes that are stored in the maps, like opening a door, are not .stb files. Winditor can edit those.
