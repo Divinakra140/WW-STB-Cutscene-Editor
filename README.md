@@ -16,15 +16,15 @@
 
 ## How to open a cutscene with its map
 
-- Extract the whole game first. In Dolphin, right-click the game, go to Properties, then Filesystem, right-click the disc and pick Extract Entire Disc.
+- Extract the whole game first. In Dolphin, right-click the game, go to Properties, then Filesystem, right-click the disc and pick Extract Entire Disc. You can also use [GCFT](https://github.com/LagoLunatic/GCFT) to extract the entire game.
 - In the Blender add-on, press "Open a cutscene" and pick a Demo .arc file that is inside of the extracted game, in files/res/Object. The tool finds the map this cutscene takes place in, shows it, and puts the scene in the right spot.
-- Warning: if you pick a Demo .arc file that is not part of an extracted game, the tool can't find the map. You only see the characters without anything around them. Then you have to press "Show a map" and pick the map yourself. Pick the room, like Room0.arc from a folder in files/res/Stage, and leave Stage.arc next to it, because it says where the scene starts.
+- Warning: if you pick a Demo .arc file on its own, away from an extracted game, the tool can't find the map. You only see the characters in Blender without any map. Then you have to press "Show a map" and pick the map yourself. Pick the room, like Room0.arc from a folder in files/res/Stage, and leave Stage.arc next to it, because it says where the scene starts. Make sure to pick the right room or the room you already changed the cutscene to in [Winditor](https://github.com/LordNed/Winditor), see below...
 - The same happens with a new cutscene that no map of the game plays yet.
 
 ## How to play a cutscene in another map
 
 - If you only change a cutscene and it stays in its own map, you don't need any of this. Just put your new Demo .arc file into the game.
-- A Demo .arc file doesn't know its map. The map knows its cutscene. So to move a cutscene to another map, you have to change that map, and this tool doesn't do that. You can do it in Winditor.
+- A Demo .arc file doesn't know its map. The map knows its cutscene. So to move a cutscene to another map, you have to change that map, and this tool doesn't do that. You can do it in [Winditor](https://github.com/LordNed/Winditor).
 - In the room, set the cutscene archive number to the number of your Demo file, like 43 for Demo43.arc. There is one number for each layer, and a layer is one state of the story.
 - In the events of the map, make an event that plays the cutscene. It needs an actor called PACKAGE with an action called PLAY, and FileName is the name of the .stb file. OffsetPos and OffsetAngY say where in the map the scene starts and which way it is turned.
 - Give this event to the point where Link enters the map, or to an event trigger in the room. That starts the cutscene.
