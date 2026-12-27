@@ -1,4 +1,4 @@
-# WW-STB-Cutscene-Editor
+# **WW-STB-Cutscene-Editor**
 
 - This is a little tool for editing the cutscenes of The Legend of Zelda: The Wind Waker for the GameCube.
 - It turns the .stb scenes of the game into plain text and back. You can change where people stand, how the camera moves and when a sound plays, and you can add your own actors, models and movements.
