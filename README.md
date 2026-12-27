@@ -23,4 +23,4 @@
 
 ## Thank you
 
-- The meaning of all the numbers comes from the people who decompile The Wind Waker. You find them at github.com/zeldaret/tww.
+- The meaning of all the numbers comes from the people who decompile The Wind Waker. You find them at [github.com/zeldaret/tww](https://github.com/zeldaret/tww).
