@@ -14,6 +14,7 @@
 ## How to start
 
 - Download WW-STB-Cutscene-Editor.zip from the Releases page and unpack it. Everything else is explained in the file "How to use it.txt".
+- In Blender 2.79, press "Save User Settings" after you switch the add-on on. Otherwise it's switched off again the next time you start Blender.
 - If you downloaded the source instead, run make_zips.py once. It makes the zip for Blender.
 
 ## How to open a cutscene with its map
@@ -22,6 +23,13 @@
 - In the Blender add-on, press "Open a cutscene" and pick a Demo .arc file that is inside of the extracted game, in files/res/Object. The tool finds the map this cutscene takes place in, shows it, and puts the scene in the right spot.
 - Warning: if you pick a Demo .arc file on its own, away from an extracted game, the tool can't find the map. You only see the characters in Blender without any map. Then you have to press "Show a map" and pick the map yourself. Pick the room, like Room0.arc from a folder in files/res/Stage, and leave Stage.arc next to it, because it says where the scene starts. Make sure to pick the right room or the room you already changed the cutscene to in [Winditor](https://github.com/LordNed/Winditor), see below...
 - The same happens with a new cutscene that no map of the game plays yet.
+
+## How to save it from Blender
+
+- Press "Save for the game". A window asks you how you want to save it.
+- "Make a separate .arc file" leaves the file you opened alone. The new one is in the folder "new", and your game doesn't change until you copy it into the game yourself.
+- "Replace the .arc file I opened" writes the scene right into that file, so there is no second one. It will never be the same again, and you can't undo it in Blender, so you have to tick "Yes, I'm sure" first. Leave "Keep a backup of the old file" on. The very first version is always kept in the folder "original", and later ones go into the folder "backup".
+- If you made a movement for Link, LkD00.arc or LkD01.arc is saved the same way, because his movements are in there.
 
 ## How to play a cutscene in another map
 

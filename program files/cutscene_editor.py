@@ -1074,8 +1074,9 @@ def link_files(folder):
     return out
 
 
-def link_arc(folder):
-    """Link's own movements are in LkD00.arc or LkD01.arc. Gives (name, that file with the new ones in it) or None."""
+def link_arc(folder, path=None):
+    """Link's own movements are in LkD00.arc or LkD01.arc. Gives (name, that file with the new ones in it) or None.
+    path is the file to start from, or the one in the folder "original"."""
     old = os.path.join(folder, 'original', 'Link')
     names = [n for n in os.listdir(old) if re.match(r'^LkD0\d\.arc$', n)] if os.path.isdir(old) else []
     new = link_files(folder)
@@ -1083,7 +1084,7 @@ def link_arc(folder):
         return None
     if len(names) != 1:
         raise Oops('there are new movements for Link, but LkD00.arc or LkD01.arc is missing in the folder "original/Link"')
-    arc = Arc(read(os.path.join(old, names[0])))
+    arc = Arc(read(path or os.path.join(old, names[0])))
     for i, n, p in new:
         data = read(p)
         if len(unpack_yaz0(data)) > LINK_ROOM:
@@ -1092,13 +1093,15 @@ def link_arc(folder):
     return names[0], arc, new
 
 
-def save_arc(folder):
-    folder = os.path.abspath(folder)
+def save_arc(folder, over=None, keep=None):
+    """Makes the new .arc in the folder "new". For writing over the files of the game, over is {name: path of that file},
+    and keep gets every path before it is written."""
+    folder, over = os.path.abspath(folder), over or {}
     old = os.path.join(folder, 'original')
     arcs = [n for n in os.listdir(old) if n.lower().endswith('.arc') and not n.startswith('.')] if os.path.isdir(old) else []
     if len(arcs) != 1:
         raise Oops('I need the folder that this tool made, with the "original" folder in it')
-    arc = Arc(read(os.path.join(old, arcs[0])))
+    arc = Arc(read(over.get(arcs[0], os.path.join(old, arcs[0]))))
     add = os.path.join(folder, 'files to add')
     for n in sorted(os.listdir(add)) if os.path.isdir(add) else []:
         if n.startswith('.') or not os.path.isfile(os.path.join(add, n)):
@@ -1121,9 +1124,18 @@ def save_arc(folder):
             raise Oops('%s, %s' % (n, e))
         print('%s: %s' % (f['name'], 'the same as before' if new == f['data'] else 'changed'))
         f['data'] = new
+    data = arc.build()
+    if over:
+        link = link_arc(folder, next((p for n, p in over.items() if n != arcs[0]), None))
+        made = [(over[arcs[0]], data)] + ([(over[link[0]], link[1].build())] if link else [])
+        for p, _ in made:
+            if keep:
+                keep(p)
+        for p, b in made:
+            write(p, b)
+        return made
     out = os.path.join(folder, 'new')
     os.makedirs(out, exist_ok=True)
-    data = arc.build()
     write(os.path.join(out, arcs[0]), data)
     print('Done. The new %s is in the folder "new" (%d KB, the original has %d KB).' % (
         arcs[0], len(data) // 1024, len(unpack_yaz0(read(os.path.join(old, arcs[0])))) // 1024))

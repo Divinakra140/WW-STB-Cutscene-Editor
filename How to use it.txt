@@ -161,6 +161,9 @@ Don't unpack it. In Blender 2.79, go to File, User Preferences, Add-ons, Install
 pick the zip and switch on "WW-STB-Cutscene-Editor". In newer versions it's Edit, Preferences,
 Add-ons, and Install from Disk in the little menu in the corner.
 
+In Blender 2.79, also press "Save User Settings" at the bottom of that window. Otherwise the add-on
+is switched off again the next time you start Blender.
+
 You find it in the 3D view, in the tab "Wind Waker". In Blender 2.79 it's on the left side, and T
 shows and hides that side. In newer versions it's on the right side, and there it's the key N.
 
@@ -194,10 +197,19 @@ make a scene longer or shorter, change the end of the timeline.
 folder "files to add" and press "Read the text again" first. "Movement from here on" gives the
 selected actor another movement, starting at the time you are at. It works for Link too.
 
-When you are done, press "Save for the game". It writes what you moved into the text and makes the
-new .arc file in the folder "new". Everything you didn't touch stays exactly like it was. The text
-from before is kept in the folder "older texts". If you change the text yourself while the scene is
-open in Blender, save in Blender first and press "Read the text again" afterwards.
+When you are done, press "Save for the game". It writes what you moved into the text and saves the
+scene for the game. Everything you didn't touch stays exactly like it was. The text from before is
+kept in the folder "older texts". If you change the text yourself while the scene is open in
+Blender, save in Blender first and press "Read the text again" afterwards.
+
+A window asks you how you want to save it. "Make a separate .arc file" puts the new one in the
+folder "new" and leaves the file you opened alone. Your game doesn't change until you copy the new
+one into it yourself.
+
+"Replace the .arc file I opened" writes the scene right into that file, so there is no second one.
+The file will never be the same again, and you can't undo it in Blender, so you have to tick "Yes,
+I'm sure" first. It's a good idea to leave "Keep a backup of the old file" on. The very first
+version is always kept in the folder "original", and later ones go into the folder "backup".
 
 To take an actor out again, delete its part in the text. Sounds, words and particles are not shown
 in Blender, so you change those in the text. The eyes and colors can look a bit different from the
@@ -232,9 +244,10 @@ object that ends with "bones". Don't rename or delete single bones, because the 
 them.
 
 The movements of Link are not in the scene. They are in a shared file, LkD00.arc or LkD01.arc. If
-you made one for him, you find that file next to the new Demo .arc file in the folder "new", and
-both have to go into the game. Put them there before you begin with the next scene, so the next one
-builds on it and nothing gets lost. A movement of Link can't be bigger than 45 KB. That is a lot
+you made one for him and save a separate .arc file, you find that file next to the new Demo .arc
+file in the folder "new", and both have to go into the game. Put them there before you begin with
+the next scene, so the next one builds on it and nothing gets lost. If you replace the file you
+opened, that file is replaced too. A movement of Link can't be bigger than 45 KB. That is a lot
 longer than most scenes need, and the add-on tells you if it's too big.
 
 You don't have to use Blender for this. If you work with Maya, the J3D Animation Editor by Tarsa

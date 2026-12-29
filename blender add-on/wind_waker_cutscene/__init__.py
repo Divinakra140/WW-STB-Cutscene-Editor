@@ -3,13 +3,14 @@
 bl_info = {
     'name': 'WW-STB-Cutscene-Editor',
     'author': 'Divinakra',
-    'version': (1, 2, 0),
+    'version': (1, 3, 0),
     'blender': (2, 79, 0),
     'location': '3D View > side panel > Wind Waker (in Blender 2.79: left side, press T)',
     'description': 'Opens the cutscenes of The Wind Waker, so you can move the camera, the actors and their bones, and saves them for the game',
     'category': 'Import-Export',
 }
 
+import hashlib
 import json
 import math
 import os
@@ -1130,17 +1131,123 @@ class WW_OT_again(Openable, bpy.types.Operator):
         context.scene.frame_set(f)
 
 
+def in_game(path):
+    """If this file is inside of an extracted game."""
+    return bool(re.search(r'[\\/]files[\\/]res[\\/]', os.path.abspath(path), re.I))
+
+
+def files_to_replace(o):
+    """The .arc files "Save for the game" would write over: {name: path, or None if it can't be found}"""
+    names = [o.name]
+    if ce.link_files(o.folder):
+        old = os.path.join(o.folder, 'original', 'Link')
+        names += [n for n in (os.listdir(old) if os.path.isdir(old) else []) if re.match(r'^LkD0\d\.arc$', n)][:1]
+    places = [os.path.dirname(o.folder)] + [os.path.join(p, *q) for p in o.places for q in ((), ('res', 'Object'), ('files', 'res', 'Object'))]
+    return {n: next((os.path.join(p, n) for p in places if os.path.isfile(os.path.join(p, n))), None) for n in names}
+
+
+def keep_old(scene, folder, path):
+    """Puts a copy of a file into the folder "backup" before it is replaced."""
+    old, name = ce.read(path), os.path.basename(path)
+    # no new copy for each save, only when the file is not the one that was written here the last time
+    if json.loads(scene.get('ww_wrote', '{}')).get(path) == hashlib.md5(old).hexdigest():
+        return
+    base, end = os.path.splitext(name)
+    place, i = os.path.join(folder, 'backup'), 1
+    for p in (os.path.join(folder, 'original', name), os.path.join(folder, 'original', 'Link', name)):
+        if os.path.isfile(p) and ce.read(p) == old:
+            return
+    safe = os.path.join(place, name)
+    while os.path.isfile(safe):
+        if ce.read(safe) == old:
+            return
+        i += 1
+        safe = os.path.join(place, '%s %d%s' % (base, i, end))
+    if not os.path.isdir(place):
+        os.makedirs(place)
+    ce.write(safe, old)
+    if ce.read(safe) != old:
+        raise Oops('the backup could not be written, so %s was not changed' % name)
+
+
+def wide(context, n):
+    """Blender 2.79 counts the width of a window in dots, so on a sharp screen the words would be cut off."""
+    if bpy.app.version >= (2, 80, 0):
+        return n
+    y = context.user_preferences.system
+    return int(n * getattr(y, 'pixel_size', 1) * y.dpi / 72 * 1.1)
+
+
+@props
 class WW_OT_save(Openable, bpy.types.Operator):
-    """Writes everything you moved into the text and makes the new .arc file for the game"""
+    """Writes everything you moved into the text and saves the scene for the game. You choose if you want a separate .arc file, or if the one you opened gets replaced"""
     bl_idname = 'ww.save'
     bl_label = 'Save for the game'
+    where = EnumProperty(name='Save', items=[
+        ('copy', 'Make a separate .arc file', 'The file you opened stays the way it is. You copy the new one into your game yourself'),
+        ('game', 'Replace the .arc file I opened', 'Writes over the file you opened, so there is no second one')])
+    backup = BoolProperty(name='Keep a backup of the old file (a good idea)', default=True, description='Puts a copy of the old file into the folder of the scene first')
+    sure = BoolProperty(name='Yes, I\'m sure', default=False, options={'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        self.sure, self.backup = False, True
+        try:
+            self.now(context)
+        except (Oops, OSError) as e:
+            self.report({'ERROR'}, str(e)[:1].upper() + str(e)[1:] + '.')
+            return {'CANCELLED'}
+        return context.window_manager.invoke_props_dialog(self, width=wide(context, 440))
+
+    def draw(self, context):
+        l, o = self.layout, self.now(context)
+        folder = os.path.basename(o.folder)
+        l.column(align=True).prop(self, 'where', expand=True)
+        b = l.box().column()
+        if self.where == 'copy':
+            b.label(text='The new %s goes into the folder "%s", in "new".' % (o.name, folder), icon='FILE_FOLDER')
+            b.label(text='Your game doesn\'t change until you copy it into the game yourself.')
+            return
+        files = files_to_replace(o)
+        for n, p in files.items():
+            if p is None:
+                b.label(text='%s was not found, so it can\'t be replaced.' % n, icon='ERROR')
+        if None in files.values():
+            b.label(text='Choose a separate .arc file, or set "Game" to your extracted game.')
+            return
+        b.label(text='Are you sure? %s will never be the same again.' % ' and '.join(files), icon='ERROR')
+        b.label(text='You can\'t undo this in Blender. %s in' % ('The files are' if len(files) > 1 else 'The file is'))
+        for p in sorted({os.path.dirname(p) for p in files.values()}):
+            b.label(text=p)
+        if not all(in_game(p) for p in files.values()):
+            b.label(text='That is not inside of an extracted game, so you still have to copy it there.', icon='QUESTION')
+        b.prop(self, 'backup')
+        if self.backup:
+            b.label(text='The old file is kept in the folder "%s".' % folder)
+        else:
+            b.label(text='Without a backup, what is in the file now is gone.', icon='ERROR')
+        l.prop(self, 'sure')
 
     def go(self, context):
-        o = self.now(context)
+        o, scene = self.now(context), context.scene
+        game = self.where == 'game'
+        files = files_to_replace(o) if game else {}
+        for n, p in files.items():
+            if p is None:
+                raise Oops('nothing was saved. %s was not found, so it can\'t be replaced. Choose a separate .arc file, or set "Game" to your extracted game' % n)
+        if game and not self.sure:
+            raise Oops('nothing was saved. To replace the file, tick "Yes, I\'m sure", or choose a separate .arc file')
         changed = write_scene(context, o)
-        out = ce.save_arc(o.folder)
-        many = ', '.join(changed[:6]) + (' and %d more' % (len(changed) - 6) if len(changed) > 6 else '')
-        return 'Saved %s. Moved: %s' % (out, many or 'nothing')
+        many = 'Moved: %s' % ((', '.join(changed[:6]) + (' and %d more' % (len(changed) - 6) if len(changed) > 6 else '')) or 'nothing')
+        if not game:
+            out = ce.save_arc(o.folder)
+            return 'Saved. Your game is not changed yet. Copy the new %s into it, from %s. %s' % (o.name, os.path.dirname(out), many)
+        made = ce.save_arc(o.folder, files, (lambda p: keep_old(scene, o.folder, p)) if self.backup else None)
+        wrote = json.loads(scene.get('ww_wrote', '{}'))
+        wrote.update({p: hashlib.md5(b).hexdigest() for p, b in made})
+        scene['ww_wrote'] = json.dumps(wrote)
+        self.kind = 'INFO' if all(in_game(p) for p, _ in made) else 'WARNING'
+        return 'Saved in %s. %s%s' % (' and '.join(p for p, _ in made), many, '' if self.kind == 'INFO' else
+                                      '. This file is not inside of an extracted game, so copy it into yours')
 
 
 @props
