@@ -181,6 +181,10 @@ Warning: if the Demo .arc file is not inside of an extracted game, the add-on ca
 and Link or Zelda may be only a simple figure. Then set "Game" to the folder of your extracted game and
 open the scene again. Without an extracted game you have to pick the map yourself.
 
+Your view starts where the camera of the cutscene is. The maps are big, so it's easy to get lost in
+them. Then press "Go to the scene". If you select an actor first, the button brings you to that
+actor, and your view turns around it from then on.
+
 "Show a map" is for picking the map yourself. Pick a room, like Room0.arc from a folder in
 files/res/Stage, and leave Stage.arc next to it, because it says where the scene starts. You also
 need this for a new scene that no map plays yet.
@@ -231,9 +235,12 @@ bones. Now the actor has a skeleton in Blender. It uses the real bones of the ga
 have to build or weight anything.
 
 Turn the bones like in every other Blender animation. Select a bone, press R to turn it, and press
-I to make a key. In Blender 2.79, pick LocRotScale in the little menu that opens. The movement
-starts where the skeleton was made and ends with the last key of its bones. If it should repeat,
-the last pose has to be the same as the first one.
+I to make a key. In Blender 2.79, pick LocRotScale in the little menu that opens. If you switch on
+"Make keys by itself", you don't have to press I. It also works when you move an actor or the
+camera.
+
+The movement starts where the skeleton was made and ends with the last key of its bones. If it
+should repeat, the last pose has to be the same as the first one.
 
 You can pull a whole arm or leg by the hand or foot if you add IK in Blender. Select the bone of
 the forearm, press Shift and I, and choose a new empty as the target. The add-on saves where the

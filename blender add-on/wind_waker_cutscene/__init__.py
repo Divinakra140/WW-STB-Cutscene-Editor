@@ -3,7 +3,7 @@
 bl_info = {
     'name': 'WW-STB-Cutscene-Editor',
     'author': 'Divinakra',
-    'version': (1, 4, 0),
+    'version': (1, 5, 0),
     'blender': (2, 79, 0),
     'location': '3D View > side panel > Wind Waker (in Blender 2.79: left side, press T)',
     'description': 'Opens the cutscenes of The Wind Waker, so you can move the camera, the actors and their bones, and saves them for the game',
@@ -17,12 +17,13 @@ import os
 import re
 import struct
 import tempfile
+import time
 import zlib
 
 import bpy
 import numpy as np
 from bpy.app.handlers import persistent
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, StringProperty
 
 from . import bones as bn
@@ -189,7 +190,7 @@ class Open:
                 self.arc.put(n, ce.read(os.path.join(add, n)))
         self.files = ce.Files(self.arc)
         self.places = [p for p in (bpy.path.abspath(game) if game else '', os.path.dirname(self.folder)) if p and os.path.isdir(p)]
-        self.others, self.meshes, self.moves, self.shown, self.ready = {}, {}, {}, {}, {}
+        self.others, self.meshes, self.moves, self.ready = {}, {}, {}, {}
         self.wears, self.wears_text = {}, '{}'      # {actor: {thing: if you see it}}, only what was changed
         self.more, self.new_link = None, {}
         self.read()
@@ -207,7 +208,7 @@ class Open:
             self.new_link = {i: p for i, _, p in ce.link_files(self.folder)}
             self.more.mine.update({i: n for i, n, _ in ce.link_files(self.folder)})
         self.plays = {p.name: self.scene.play(p) for p in self.scene.actors()}
-        self.shown.clear()
+        self.round = str(time.time())       # what the actors show from before is old now
 
     def other(self, name):
         """Another .arc file of the game, if it can be found."""
@@ -360,12 +361,12 @@ def show(scene, step):
     posed = show_bones(scene, step)
     for obj in tagged(scene, 'actor'):
         states = o.plays.get(obj['ww_name'])
-        if not states or obj.type != 'MESH':
+        if not states or obj.type != 'MESH' or obj.mode == 'EDIT':
             continue
         state = next((s for s in reversed(states) if s[0] <= step), states[0])
-        # an actor made for this scene isn't there before its first model and after its end
+        # an actor made for this scene isn't there before its first model. After its end it stays the way it is, like in the game
         born = next((s[0] for s in states if s[1]), 0)
-        there = obj['ww_name'][:5] != 'd_act' or born <= step <= o.scene.part('actor', obj['ww_name']).end
+        there = obj['ww_name'][:5] != 'd_act' or born <= step
         there = there and obj['ww_name'] not in posed
         name = state[1] or next((s[1] for s in states if s[1]), None)
         parts = body(o, obj, name)
@@ -373,9 +374,10 @@ def show(scene, step):
             continue
         move = o.movement(state[2], obj['ww_name'])
         f = round(o.scene.frame(state, step, move.length), 3) if move else 0
-        if o.shown.get(obj.name) == (name, state[2], f, there):
+        now = repr((o.round, name, state[2], f, there))
+        if obj.data.get('ww_shown') == now:
             continue
-        o.shown[obj.name] = name, state[2], f, there
+        obj.data['ww_shown'] = now
         joints = parts[0].model.joints_at(move, f)
         p = to_blender(np.concatenate([x.points(joints) for x in parts]))
         if len(p) == len(obj.data.vertices):
@@ -411,27 +413,38 @@ def show_bones(scene, step):
     return posed
 
 
+def wanted(obj, name, seen):
+    return ' '.join([obj['ww_name'], name or 'body'] + ['+ ' + x for x in seen])
+
+
 def body(o, obj, name):
     """Makes sure the actor wears the right model. An actor can change it in the middle of a scene."""
     seen = [x[0] for x in o.things_of(obj['ww_name'], name) if x[3]]
     key = obj.name, name, tuple(seen)
     if key not in o.meshes:
         parts = o.models_for(obj['ww_name'], name)
-        want = ' '.join([obj['ww_name'], name or 'body'] + ['+ ' + x for x in seen])
+        want = wanted(obj, name, seen)
         old = next((m for m in bpy.data.meshes if m.get('ww_mesh') == want and m.get('ww_of') == obj.name), None)
         if parts:
             if old is None or len(old.vertices) != sum(len(x.model.which) for x in parts):
                 old = make_mesh(want, parts)
                 old['ww_mesh'], old['ww_of'] = want, obj.name
-        o.meshes[key] = parts, old
+        # only its name: after an undo Blender has other meshes, and the old ones would crash it
+        o.meshes[key] = parts, old.name if old else ''
     parts, mesh = o.meshes[key]
-    try:
-        if parts and obj.data != mesh:
+    if parts:
+        mesh = bpy.data.meshes.get(mesh)
+        if mesh is None or mesh.get('ww_of') != obj.name or mesh.get('ww_mesh') != wanted(obj, name, seen):
+            del o.meshes[key]
+            return body(o, obj, name)
+        if obj.data != mesh:
             obj.data = mesh
-            o.shown.pop(obj.name, None)
-    except ReferenceError:
-        del o.meshes[key]
-        return body(o, obj, name)
+            # the box that makes the picture dark is around the camera, and you should see through it
+            kind = 'WIRE' if 'fade' in (name or '').lower() else 'TEXTURED'
+            if NEW:
+                obj.display_type = kind
+            else:
+                obj.draw_type = kind
     return parts
 
 
@@ -616,6 +629,22 @@ def make_camera(context, o, start, n):
     return cam
 
 
+def leave_edit(context):
+    """Buttons only work right when nothing is being edited any more, also not an object that isn't selected."""
+    for x in [x for x in context.scene.objects if x.mode not in ('OBJECT', 'POSE')]:
+        now = context.object
+        if NEW:
+            context.view_layer.objects.active = x
+        else:
+            context.scene.objects.active = x
+        if bpy.ops.object.mode_set.poll():
+            bpy.ops.object.mode_set(mode='OBJECT')
+        if NEW:
+            context.view_layer.objects.active = now
+        else:
+            context.scene.objects.active = now
+
+
 def activate(context, obj):
     for x in context.scene.objects:
         x.select_set(x == obj) if NEW else setattr(x, 'select', x == obj)
@@ -717,7 +746,7 @@ def make_skin(context, o, actor, arm, skeleton, name):
         weights = weights + w
     points = np.concatenate(points)
     mesh = actor.data.copy()
-    for k in ('ww_mesh', 'ww_of'):
+    for k in ('ww_mesh', 'ww_of', 'ww_shown'):
         if k in mesh:
             del mesh[k]
     mesh.vertices.foreach_set('co', to_blender(points).astype(np.float32).ravel())
@@ -804,6 +833,52 @@ def keep_text(scene, text):
     scene.ww_base = t.name
 
 
+def go_to(context, obj=None):
+    """Brings the views to an actor. They look from where the camera of the scene is, so no wall is in the way."""
+    scene = context.scene
+    scene.frame_set(scene.frame_current)
+    if NEW:
+        context.view_layer.update()
+    else:
+        scene.update()
+    camera, start = scene.camera, tagged(scene, 'start')
+    eye = camera.matrix_world.translation.copy() if camera else None
+    ahead = camera.matrix_world.to_3x3() * Vector((0, 0, -1)) if camera and not NEW else camera.matrix_world.to_3x3() @ Vector((0, 0, -1)) if camera else None
+    found = []
+    for x in [obj] if obj else tagged(scene, 'actor'):
+        if x.type != 'MESH' or not len(x.data.vertices):
+            continue
+        p = np.ones((len(x.data.vertices), 4))
+        a = np.empty(len(p) * 3, np.float32)
+        x.data.vertices.foreach_get('co', a)
+        p[:, :3] = a.reshape(-1, 3)
+        p = (p @ matrix(x).T)[:, :3]
+        size, middle = np.ptp(p, 0).max(), Vector(((p.min(0) + p.max(0)) / 2).tolist())
+        if size > 5:
+            found.append((middle, size, (middle - eye).length if camera else 0, (middle - eye).dot(ahead) if camera else 0))
+    if obj:
+        if not found:
+            raise Oops('%s is not there at this moment. Go to another time' % obj['ww_name'])
+        to, size, far, _ = found[0]
+        way = to - eye if camera and far > 1 else Vector((0, 1, -.2))
+        away = min(far, size * 2.5) if camera and far > 1 else size * 2.5
+    elif camera:
+        # like the camera sees it, and the view turns around the nearest one it looks at
+        seen = [x for x in found if x[3] > .7 * x[2]]
+        away = min([x[3] for x in seen] or [300])
+        way, to = ahead, eye + ahead * away
+    else:
+        to, way, away = found[0][0] if found else start[0].matrix_world.translation, Vector((0, 1, -.2)), 600
+    for screen in bpy.data.screens:
+        for area in screen.areas:
+            for v in area.spaces:
+                if v.type == 'VIEW_3D' and v.region_3d:
+                    r = v.region_3d
+                    r.view_perspective = 'PERSP'        # the other kind looks from outside, and only sees walls
+                    r.view_rotation = way.to_track_quat('-Z', 'Y')
+                    r.view_location, r.view_distance = to, away
+
+
 def views(context):
     """The maps are thousands of units big, so the views have to see far."""
     for screen in bpy.data.screens:
@@ -826,6 +901,7 @@ def open_scene(context, path):
     forget(scene)
     scene.ww_text = path
     scene.render.fps, scene.render.fps_base = 30, 1
+    scene.sync_mode = 'FRAME_DROP'      # big scenes play at their real speed, even if Blender has to leave pictures out
     scene.frame_start, scene.frame_end = 0, o.scene.length
     scene.ww_length = str(o.scene.length)
     keep_text(scene, o.text)
@@ -1232,6 +1308,7 @@ class Button:
 
     def execute(self, context):
         try:
+            leave_edit(context)
             r = self.go(context)
         except (Oops, OSError) as e:
             s = str(e)
@@ -1287,6 +1364,7 @@ class WW_OT_open(Button, bpy.types.Operator):
         o = open_scene(context, path)
         forget(context.scene, ('map',))
         words, found = own_map(context, o, self.with_map)
+        go_to(context)
         self.kind = 'INFO' if found else 'WARNING'
         return 'Opened %s, %.1f seconds. %s' % (o.title, o.scene.length / sc.FPS, words)
 
@@ -1536,7 +1614,7 @@ def start_movement(context, o, name, step, movement, play, speed):
         if part is None:
             raise Oops('"%s" is not in the text' % name)
         if step > part.end:
-            raise Oops('%s is already gone at this moment' % name)
+            raise Oops('the part of %s is over at this moment, and it only stands still from here on. Go to an earlier time' % name)
         new = list(paras)
         if name == 'Link':
             # his movement is a number in a list, together with his face and his eyes, which stay
@@ -1767,6 +1845,26 @@ class WW_OT_wide(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class WW_OT_look(Openable, bpy.types.Operator):
+    """Brings your view to the selected actor, or to what the camera sees right now. Good when you got lost in the map"""
+    bl_idname = 'ww.look'
+    bl_label = 'Go to the scene'
+
+    def go(self, context):
+        self.now(context)
+        name = chosen(context)
+        # while its bones move it, the actor is hidden and its skin is there instead
+        there = [x for k in ('skin', 'actor') for x in tagged(context.scene, k) if name and x['ww_name'] == name]
+        there = [x for x in there if not (x.hide_viewport if NEW else x.hide)]
+        go_to(context, there[0] if there else None)
+
+
+def chosen(context):
+    obj = context.object
+    if obj and obj.get('ww_kind') in ('actor', 'bones') and (obj.select_get() if NEW else obj.select):
+        return obj['ww_name']
+
+
 class WW_PT_panel(bpy.types.Panel):
     bl_label = 'Cutscene editor'
     bl_idname = 'WW_PT_panel'
@@ -1788,6 +1886,7 @@ class WW_PT_panel(bpy.types.Panel):
         if s.ww_others:
             c.label(text='Also in: ' + s.ww_others)
         c.operator('ww.map', icon='WORLD')
+        l.operator('ww.look', text='Go to ' + (chosen(context) or 'the scene'), icon='VIEWZOOM')
         r = l.row(align=True)
         r.operator('ww.wide', text='4:3 picture').wide = False
         r.operator('ww.wide', text='16:9 picture').wide = True
@@ -1796,6 +1895,7 @@ class WW_PT_panel(bpy.types.Panel):
         c.operator('ww.move', icon='ACTION')
         c = l.column(align=True)
         c.operator('ww.bones', icon='POSE_HLT')
+        c.prop(s.tool_settings, 'use_keyframe_insert_auto', text='Make keys by itself')
         c.operator('ww.bck', icon='EXPORT')
         obj = context.object
         o = opened(s) if obj and obj.get('ww_kind') in ('actor', 'bones') else None
@@ -1822,12 +1922,17 @@ def on_frame(scene, *_):
             pass
 
 
+def frames():
+    """Blender 2.79 only shows new shapes while it plays if it gets them before it goes to the next frame."""
+    return bpy.app.handlers.frame_change_post if NEW else bpy.app.handlers.frame_change_pre
+
+
 @persistent
 def on_load(*_):
     NOW.clear()
 
 
-CLASSES = [WW_OT_open, WW_OT_again, WW_OT_save, WW_OT_map, WW_OT_actor, WW_OT_move, WW_OT_bones, WW_OT_bck, WW_OT_wear, WW_OT_wide, WW_PT_panel]
+CLASSES = [WW_OT_open, WW_OT_again, WW_OT_save, WW_OT_map, WW_OT_actor, WW_OT_move, WW_OT_bones, WW_OT_bck, WW_OT_wear, WW_OT_wide, WW_OT_look, WW_PT_panel]
 
 
 def register():
@@ -1842,12 +1947,12 @@ def register():
     s.ww_map = StringProperty(options={'HIDDEN'})
     s.ww_others = StringProperty(options={'HIDDEN'})
     s.ww_things = BoolProperty(name='What it wears and holds', default=True, description='Opens or closes this list')
-    bpy.app.handlers.frame_change_post.append(on_frame)
+    frames().append(on_frame)
     bpy.app.handlers.load_post.append(on_load)
 
 
 def unregister():
-    bpy.app.handlers.frame_change_post.remove(on_frame)
+    frames().remove(on_frame)
     bpy.app.handlers.load_post.remove(on_load)
     for n in ('ww_text', 'ww_base', 'ww_length', 'ww_game', 'ww_map', 'ww_others', 'ww_things'):
         delattr(bpy.types.Scene, n)

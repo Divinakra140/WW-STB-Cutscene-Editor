@@ -21,6 +21,7 @@
 
 - Extract the whole game first. In Dolphin, right-click the game, go to Properties, then Filesystem, right-click the disc and pick Extract Entire Disc. You can also use [GCFT](https://github.com/LagoLunatic/GCFT) to extract the entire game.
 - In the Blender add-on, press "Open a cutscene" and pick a Demo .arc file that is inside of the extracted game, in files/res/Object. The tool finds the map this cutscene takes place in, shows it, and puts the scene in the right spot.
+- Your view starts where the camera of the cutscene is. If you get lost in the map, press "Go to the scene". If you select an actor first, the button brings you to that actor.
 - Warning: if you pick a Demo .arc file on its own, away from an extracted game, the tool can't find the map. You only see the characters in Blender without any map. Then you have to press "Show a map" and pick the map yourself. Pick the room, like Room0.arc from a folder in files/res/Stage, and leave Stage.arc next to it, because it says where the scene starts. Make sure to pick the right room or the room you already changed the cutscene to in [Winditor](https://github.com/LordNed/Winditor), see below...
 - Some characters, like Link or Zelda, are then only simple grey figures, because their models are in other files of the game. To fix that, set "Game" in the add-on to the files/res/Object folder of your extracted game and open the cutscene again.
 - A folder with only your changed files is not enough. The add-on needs all the files of the game to show everything.
