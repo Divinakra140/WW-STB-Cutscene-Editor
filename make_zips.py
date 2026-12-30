@@ -9,7 +9,7 @@ def put(z, path, name, run=False):
     z.writestr(i, open(path, 'rb').read())
 A = os.path.join(W, 'Blender add-on.zip')
 with zipfile.ZipFile(A, 'w') as z:
-    for f in ('__init__.py', 'bones.py', 'models.py', 'scene.py'):
+    for f in ('__init__.py', 'bones.py', 'extras.py', 'models.py', 'scene.py'):
         put(z, os.path.join(W, 'blender add-on', 'wind_waker_cutscene', f), 'wind_waker_cutscene/' + f)
     put(z, os.path.join(W, 'LICENSE'), 'wind_waker_cutscene/LICENSE')
     for f in ('cutscene_editor.py', 'names.txt'):

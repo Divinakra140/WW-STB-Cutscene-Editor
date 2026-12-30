@@ -3,7 +3,7 @@
 bl_info = {
     'name': 'WW-STB-Cutscene-Editor',
     'author': 'Divinakra',
-    'version': (1, 3, 0),
+    'version': (1, 4, 0),
     'blender': (2, 79, 0),
     'location': '3D View > side panel > Wind Waker (in Blender 2.79: left side, press T)',
     'description': 'Opens the cutscenes of The Wind Waker, so you can move the camera, the actors and their bones, and saves them for the game',
@@ -17,6 +17,7 @@ import os
 import re
 import struct
 import tempfile
+import zlib
 
 import bpy
 import numpy as np
@@ -26,6 +27,7 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 
 from . import bones as bn
 from . import cutscene_editor as ce
+from . import extras as ex
 from . import models
 from . import scene as sc
 from .bones import angles
@@ -47,8 +49,31 @@ BODIES = {
     'Ym1': ('Ym', 'ym.bdl', ['ymhead01.bdl']), 'Ym2': ('Ym', 'ym.bdl', ['ymhead02.bdl']), 'Dk': ('Dk', 'dk.bdl', []),
     'Jb1': ('Jb', 'jb.bdl', []), 'Hi1': ('Hi', 'hi.bdl', []), 'Tc': ('Tc', 'tc.bdl', []), 'Md1': ('Md', 'md.bdl', []),
     'Cb1': ('Cb', 'cb.bdl', ['cb_face.bdl']), 'De1': ('De', 'de.bdl', []), 'Vteng': ('Vteng', 'vteng.bdl', []),
-    'Vdora': ('Vdora', 'vdora.bdl', []), 'Ship': ('Ship', 'fn_body.bdl', []), 'Pirates': ('Kaizokusen', 'oba_kaizoku_a.bdl', []),
+    'Vdora': ('Vdora', 'vdora.bdl', []), 'Ship': ('Ship', 'fn_body.bdl', ['fn_head_h.bdl']), 'Pirates': ('Kaizokusen', 'oba_kaizoku_a.bdl', []),
+    'Bms2': ('Bms', 'by2.bdl', ['by_head.bdl']), 'DmKmm': ('Demo_Kmm', 'ka.bmd', []), 'Branch': ('Kwood_00', 'ws.bmd', []),
+    'Ktaruo': ('DBarrel', 'ktaru_02.bdl', []), 'Touseki': ('Touseki', 'atosk_a.bdl', []), 'X_tower': ('X_tower', 'x_tower.bdl', []),
+    'dmgroom': ('Dmgroom', 'dmgroom.bdl', []), 'Gdemo20': ('Gdemo20', 'gdemo20_1.bdl', []), 'Ghrwp': ('Ghrwp', 'ghrwpa00.bdl', []),
+    'Psail': ('Kaizokusen', 'amast.bdl', []), 'SMBdor': ('Mbdoor', 's_mbdfu.bdl', []), 'Tide3': ('Gmtw', 'gmtw00.bdl', []), 'Throck': ('Aisi', 'aisi.bdl', []),
+    'MegamiD': ('Doguu', 'vgsba.bdl', ['vgshd.bdl']), 'MegamiF': ('Doguu', 'vgsba.bdl', ['vgshf.bdl']), 'MegamiN': ('Doguu', 'vgsba.bdl', ['vgshn.bdl']),
 }
+BODIES.update(('zouK' + n, ('VzouK', 'vzouk.bdl', [])) for n in ['', '1', '2', '3', '4'])
+# the bone the head hangs on, if that isn't called head
+HEAD_BONES = {'Cb1': 'backbone', 'Ship': 'j_fn_gattai'}
+# more models an actor is made of, written like the ones in extras.py. These have animations of their own in the game, but
+# here they only hang on the body
+MIDDLE = '', ex.HERE
+PARTS = {
+    'Md1': [('arms', 'mdarm.bdl', {'armlloc': 'arml', 'armrloc': 'armr'}, True), ('wings', 'mdwing.bdl', {'winglloc': 'arml', 'wingrloc': 'armr'}, False)],
+    'Cb1': [('leaves', 'pp.bdl', ('', ex.path(('move', 0, 24.8, 1.5))), False)],
+    'p_zelda': [('bow', 'bow.bdl', ('hand_l1', ex.HERE), False)],
+    'SMBdor': [('left door', 's_mbd_l.bdl', MIDDLE, True), ('right door', 's_mbd_r.bdl', MIDDLE, True), ('bar', 's_mbdto.bdl', MIDDLE, True)],
+    'Ghrwp': [('light', 'ghrwpb00.bdl', MIDDLE, True)],
+    'MegamiD': [('base', 'vgsma.bdl', MIDDLE, True), ('pearl', 'vgspd.bdl', MIDDLE, True)],
+    'MegamiF': [('base', 'vgsma.bdl', MIDDLE, True), ('pearl', 'vgspf.bdl', MIDDLE, True)],
+    'MegamiN': [('base', 'vgsma.bdl', MIDDLE, True), ('pearl', 'vgspn.bdl', MIDDLE, True)],
+}
+for n in 'abc':
+    PARTS['P2' + n] = [('book', 'p2book.bdl', ('backbone', ex.HERE), False)]
 
 
 # ------------------------------------------------------------------------------- small helpers for all Blenders
@@ -125,6 +150,28 @@ def keys(data, path, a, limit, first=0, owner=None):
 
 # ------------------------------------------------------------------------------- the scene that is open
 
+class Part:
+    """One of the models an actor is made of. The first one is the body, the others hang on its joints."""
+
+    def __init__(self, model, on=None, at=None, faces=None):
+        self.model, self.on, self.at = model, on, at
+        self.faces = faces or model.mesh()
+
+    def points(self, joints):
+        if self.on is None:
+            return self.model.pose(at=joints)
+        return self.model.pose(at=[(joints[a] if a >= 0 else ex.HERE) @ m for a, m in zip(self.on, self.at)])
+
+
+def kind_of(what):
+    """Someone has only one hat. "hat 2" is another one."""
+    return re.sub(r' \d+$', '', what)
+
+
+def numbered(name):
+    return bool(re.match('0x[0-9a-f]+$', name or '', re.I))
+
+
 class Open:
     """The files of the scene: its text, its .arc and the models it needs."""
 
@@ -142,7 +189,8 @@ class Open:
                 self.arc.put(n, ce.read(os.path.join(add, n)))
         self.files = ce.Files(self.arc)
         self.places = [p for p in (bpy.path.abspath(game) if game else '', os.path.dirname(self.folder)) if p and os.path.isdir(p)]
-        self.others, self.meshes, self.moves, self.shown = {}, {}, {}, {}
+        self.others, self.meshes, self.moves, self.shown, self.ready = {}, {}, {}, {}, {}
+        self.wears, self.wears_text = {}, '{}'      # {actor: {thing: if you see it}}, only what was changed
         self.more, self.new_link = None, {}
         self.read()
 
@@ -185,29 +233,83 @@ class Open:
         except (ValueError, IndexError, KeyError, struct.error):
             return []
 
-    def find_models(self, actor, name):
-        """[(model, joint of the first one it hangs on)]"""
-        if name:
-            b = self.file(self.arc, name)
-            return [(models.Model(b), None)] if b else []
-        if actor not in BODIES:
+    def ready_model(self, arc, name):
+        """A model of another .arc file. Each one is only read once."""
+        key = arc, name.lower()
+        if key not in self.ready:
+            b = self.file(self.other(arc), name)
+            self.ready[key] = models.Model(b) if b else None
+            if b:
+                self.ready[key].mesh()
+        return self.ready[key]
+
+    def by_number(self, actor, number):
+        """A few actors use the files of their own .arc, by their numbers: (name, file)"""
+        arc = self.other(BODIES[actor][0]) if actor in BODIES else None
+        f = next((f for f in arc.real() if f['id'] == int(number, 16)), None) if arc else None
+        return (f['name'], ce.unpack_yaz0(f['data'])) if f else ('', None)
+
+    def body_of(self, actor, name):
+        """The file with the body. The number of a model says how an actor looks, and only for a few it is another file."""
+        return next((n for n in [self.by_number(actor, name)[0]] if n.lower().endswith(('.bdl', '.bmd'))), BODIES[actor][1]) \
+            if actor == 'Branch' and numbered(name) else BODIES[actor][1]
+
+    def things_of(self, actor, name):
+        """What an actor can wear or hold: [(what, the models, where, if you see it now)]"""
+        if actor not in BODIES or name and not numbered(name):
             return []
-        arc, body, heads = BODIES[actor]
-        b = self.file(self.other(arc), body)
-        if not b:
-            return []
-        out = [(models.Model(b), None)]
-        on = next((i for i, n in enumerate(out[0][0].joint_names) if 'head' in n.lower()), None)
-        for h in heads if on is not None else []:
-            h = self.file(self.other(arc), h)
-            if h:
-                out.append((models.Model(h), on))
+        arc, body, _ = BODIES[actor]
+        there = {f['name'].lower() for f in self.other(arc).real()} if self.other(arc) else ()
+        out, now = [], self.wears.get(actor, {})
+        for what, files, place, seen in PARTS.get(actor, []) + ex.EXTRAS.get(os.path.splitext(body)[0].lower(), []):
+            if all(f.partition(':')[0] in there for f in files.split()):
+                out.append((what, files.split(), place, now.get(what, seen)))
         return out
 
-    def movement(self, m):
+    def find_models(self, actor, name):
+        """All parts of an actor, the body first"""
+        if name and not (actor in BODIES and numbered(name)):
+            b = self.file(self.arc, name)
+            return [Part(models.Model(b))] if b else []
+        if actor not in BODIES:
+            return []
+        arc, _, heads = BODIES[actor]
+        title = self.body_of(actor, name)
+        model = self.ready_model(arc, title)
+        if not model:
+            return []
+        out, names, joints = [Part(model)], model.joint_names, bn.Skeleton(model).joint
+        on = next((i for i, n in enumerate(names) if HEAD_BONES.get(actor, 'head') in (n or '').lower()), None)
+        for h in heads if on is not None else []:
+            h = self.ready_model(arc, h)
+            if h:
+                out.append(Part(*ex.lay((on, ex.HERE), h, names, joints)[0]))
+        things = [x for x in self.things_of(actor, name) if x[3]]
+        apart = ex.APART.get(os.path.splitext(title)[0].lower(), [])
+        mine = [x for x in things if x[1] == [title] and isinstance(x[2], dict)]
+        if apart and len(mine) == len(apart):
+            things = [x for x in things if x not in mine]       # all of it is there, so the body stays in one piece
+        elif apart:
+            out[0].faces = ex.only(model, model.mesh(), apart, False)
+        for _, files, place, _ in things:
+            table = place[0] if isinstance(place, list) else place
+            more = []
+            try:
+                for f, joint, where in ex.pieces(files, place):
+                    m = self.ready_model(arc, f)
+                    faces = ex.only(m, m.mesh(), [joint]) if joint else ex.only(m, m.mesh(), table) if isinstance(table, dict) else None
+                    more += [Part(*piece, faces=faces) for piece in ex.lay(where, m, names, joints)]
+            except (ValueError, IndexError, KeyError, struct.error):
+                continue        # a changed model without this joint still comes, only without this thing
+            out += more
+        return out
+
+    def movement(self, m, actor=None):
         if m is None:
             return None
-        if m not in self.moves:
+        own = actor in BODIES and not isinstance(m, int) and numbered(m)
+        key = (actor, m) if own else m
+        if key not in self.moves:
             b = None
             if isinstance(m, int):
                 n = self.more.link(m) if self.more else ''
@@ -215,13 +317,16 @@ class Open:
                     b = ce.unpack_yaz0(ce.read(self.new_link[m]))
                 for a in ('LkD00', 'LkD01'):
                     b = b or (self.file(self.other(a), n) if n.endswith('.bck') else None)
+            elif own:
+                n, b = self.by_number(actor, m)
+                b = b if n.lower().endswith('.bck') else None
             else:
                 b = self.file(self.arc, m)
             try:
-                self.moves[m] = models.Movement(b) if b else None
+                self.moves[key] = models.Movement(b) if b else None
             except (ValueError, struct.error, IndexError):
-                self.moves[m] = None
-        return self.moves[m]
+                self.moves[key] = None
+        return self.moves[key]
 
 
 NOW = {}
@@ -237,7 +342,10 @@ def opened(scene):
         if not os.path.isfile(path):
             return None
         NOW[path] = Open(path, scene.ww_game)
-    return NOW[path]
+    o, text = NOW[path], scene.get('ww_wears', '{}')
+    if o.wears_text != text:
+        o.wears, o.wears_text = json.loads(text).get(scene.ww_text, {}), text
+    return o
 
 
 def tagged(scene, kind):
@@ -263,19 +371,13 @@ def show(scene, step):
         parts = body(o, obj, name)
         if not parts:
             continue
-        move = o.movement(state[2])
+        move = o.movement(state[2], obj['ww_name'])
         f = round(o.scene.frame(state, step, move.length), 3) if move else 0
         if o.shown.get(obj.name) == (name, state[2], f, there):
             continue
         o.shown[obj.name] = name, state[2], f, there
-        points, first = [], None
-        for model, joint in parts:
-            if first is None:
-                first = model
-                points.append(model.pose(move, f))
-            else:
-                points.append(model.pose(None, 0, first.joints_at(move, f)[joint]))
-        p = to_blender(np.concatenate(points))
+        joints = parts[0].model.joints_at(move, f)
+        p = to_blender(np.concatenate([x.points(joints) for x in parts]))
         if len(p) == len(obj.data.vertices):
             if not there:
                 p = p * 0
@@ -311,15 +413,15 @@ def show_bones(scene, step):
 
 def body(o, obj, name):
     """Makes sure the actor wears the right model. An actor can change it in the middle of a scene."""
-    key = obj.name, name
+    seen = [x[0] for x in o.things_of(obj['ww_name'], name) if x[3]]
+    key = obj.name, name, tuple(seen)
     if key not in o.meshes:
         parts = o.models_for(obj['ww_name'], name)
-        want = '%s %s' % (obj['ww_name'], name or 'body')
+        want = ' '.join([obj['ww_name'], name or 'body'] + ['+ ' + x for x in seen])
         old = next((m for m in bpy.data.meshes if m.get('ww_mesh') == want and m.get('ww_of') == obj.name), None)
         if parts:
-            faces = [model.mesh() for model, _ in parts]
-            if old is None or len(old.vertices) != sum(len(m.which) for m, _ in parts):
-                old = make_mesh(want, parts, faces)
+            if old is None or len(old.vertices) != sum(len(x.model.which) for x in parts):
+                old = make_mesh(want, parts)
                 old['ww_mesh'], old['ww_of'] = want, obj.name
         o.meshes[key] = parts, old
     parts, mesh = o.meshes[key]
@@ -335,11 +437,11 @@ def body(o, obj, name):
 
 # ------------------------------------------------------------------------------- making things in Blender
 
-def make_picture(p):
-    name = 'ww ' + p.name
-    data = p.png()
-    old = bpy.data.images.get(name)
-    if old and old.get('ww_size') == len(data):
+def make_picture(p, double, edge, solid):
+    data = p.png(double, solid)
+    mark = '%08x%d' % (zlib.crc32(data) & 0xffffffff, edge)
+    old = next((i for i in bpy.data.images if i.get('ww_mark') == mark), None)
+    if old:
         return old
     fd, path = tempfile.mkstemp('.png')
     try:
@@ -347,14 +449,16 @@ def make_picture(p):
             f.write(data)
         im = bpy.data.images.load(path)
         im.pack()
-        im.name = name
-        im['ww_size'] = len(data)
+        im.name = 'ww ' + p.name
+        im['ww_mark'] = mark
+        if not NEW:
+            im.use_clamp_x = im.use_clamp_y = edge
     finally:
         os.remove(path)
     return im
 
 
-def make_material(name, im):
+def make_material(name, im, edge):
     m = bpy.data.materials.new('ww ' + name)
     if NEW:
         m.use_nodes = True
@@ -362,7 +466,7 @@ def make_material(name, im):
         s = next((n for n in t.nodes if n.type == 'BSDF_PRINCIPLED'), None)
         if im and s:
             n = t.nodes.new('ShaderNodeTexImage')
-            n.image, n.location = im, (-300, 300)
+            n.image, n.location, n.extension = im, (-300, 300), 'EXTEND' if edge else 'REPEAT'
             t.links.new(n.outputs['Color'], s.inputs['Base Color'])
             t.links.new(n.outputs['Alpha'], s.inputs['Alpha'])
             t.nodes.active = n
@@ -375,7 +479,7 @@ def make_material(name, im):
         m.use_transparent_shadows = True
         if im:
             x = bpy.data.textures.new('ww ' + name, 'IMAGE')
-            x.image = im
+            x.image, x.extension = im, 'EXTEND' if edge else 'REPEAT'
             slot = m.texture_slots.add()
             slot.texture, slot.texture_coords = x, 'UV'
             slot.use_map_alpha = True
@@ -383,21 +487,32 @@ def make_material(name, im):
     return m
 
 
-def make_mesh(name, parts, faces):
-    points = to_blender(np.concatenate([m.pose() for m, _ in parts]))
+def make_mesh(name, parts):
+    joints = parts[0].model.joints_at()
+    points = to_blender(np.concatenate([x.points(joints) for x in parts]))
     mesh = bpy.data.meshes.new('ww ' + name)
     tris, uvs, mats, images, at, first = [], [], [], [], 0, 0
-    for (model, _), (f, uv, ma) in zip(parts, faces):
+    for part in parts:
+        model, (f, uv, ma) = part.model, part.faces
+        uv = np.array(uv, float)
         tris += [[x + at for x in t] for t in f]
         uvs.append(uv)
         mats += [x + first for x in ma]
-        for n, info in model.material:
+        for i, (n, info) in enumerate(model.material):
+            im, edge, mine = None, False, np.repeat(np.array(ma, int) == i, 3)
             try:
-                im = make_picture(model.picture(info)) if info else None
+                p = model.picture(info) if info else None
+                if p:
+                    # behind the edge of a picture the game repeats it, mirrors it, or goes on with the color of the edge
+                    past = [bool(mine.any() and np.abs(uv[mine, x] - .5).max() > .51) for x in (0, 1)]
+                    double = [past[x] and p.wrap[x] == 2 for x in (0, 1)]
+                    edge = all(p.wrap[x] == 0 or not past[x] for x in (0, 1))
+                    im = make_picture(p, double, edge, i in model.solid)
+                    uv[mine] *= [.5 if x else 1 for x in double]
             except (ValueError, IndexError):
                 im = None
             images.append(im)
-            mesh.materials.append(make_material(n, im))
+            mesh.materials.append(make_material(n, im, edge))
         at += len(model.which)
         first += len(model.material)
     mesh.from_pydata([tuple(p) for p in points.tolist()], [], tris)
@@ -510,14 +625,54 @@ def activate(context, obj):
         context.scene.objects.active = obj
 
 
+def make_helpers(context, arm, names, model):
+    """Blender can't pass on every size like the game does. These hidden bones do: for every bone one that knows its place, one
+    that takes over its turn, and one that takes over its size. The last ones move the skin."""
+    bpy.ops.object.mode_set(mode='EDIT')
+    edit, made = arm.data.edit_bones, {}
+    for n in names:
+        for k in ('place', 'turn', 'size'):
+            b = made[k, n] = edit.new('%s of %s' % (k, n))
+            b.head, b.tail = (0, 0, 0), (0, edit[n].length, 0)
+            b.matrix = edit[n].matrix
+    for n, p, alone in zip(names, model.parent, model.alone):
+        above = names[p] if p >= 0 else None
+        if above:
+            made['place', n].parent = made['size', above]
+            made['turn', n].parent = made['turn' if alone else 'size', above]
+        made['size', n].parent = made['turn', n]
+    called = {k: b.name for k, b in made.items()}
+    bpy.ops.object.mode_set(mode='OBJECT')
+    group = arm.data.collections.new('helpers') if hasattr(arm.data, 'collections') else None
+    for (k, n), name in sorted(called.items()):
+        b = arm.pose.bones[name]
+        steps = {'place': [('COPY_LOCATION', n, True)], 'turn': [('COPY_ROTATION', n, True), ('COPY_LOCATION', called['place', n], False)],
+                 'size': [('COPY_SCALE', n, True)]}[k]
+        for kind, other, own in steps:
+            c = b.constraints.new(kind)
+            c.target, c.subtarget = arm, other
+            c.owner_space = c.target_space = 'LOCAL' if own else 'POSE'
+        if group:
+            for x in list(arm.data.bones[name].collections):
+                x.unassign(arm.data.bones[name])
+            group.assign(arm.data.bones[name])
+        else:
+            arm.data.bones[name].layers = [i == 31 for i in range(32)]
+        for x in (arm.data.bones[name], b):
+            if hasattr(x, 'hide'):
+                x.hide = True
+    if group:
+        group.is_visible = False
+    arm['ww_helpers'] = json.dumps([called['size', n] for n in names])
+
+
 def make_bones(context, o, actor, name, first):
     """A skeleton at the place of the actor, with a skin that hangs on it."""
     parts = o.models_for(actor['ww_name'], name)
     if not parts:
         raise Oops('the model of %s was not found, so I don\'t know its bones' % actor['ww_name'])
-    for model, _ in parts:
-        model.mesh()
-    skeleton = bn.Skeleton(parts[0][0])
+    body_model = parts[0].model
+    skeleton = bn.Skeleton(body_model)
     arm = bpy.data.objects.new(actor['ww_name'] + ' bones', bpy.data.armatures.new(actor['ww_name'] + ' bones'))
     link(context, arm)
     activate(context, arm)
@@ -525,14 +680,14 @@ def make_bones(context, o, actor, name, first):
     names, edit = [], arm.data.edit_bones
     made = [None] * len(skeleton.parent)
     for j in skeleton.order():
-        b = made[j] = edit.new(parts[0][0].joint_names[j] or 'bone %d' % j)
+        b = made[j] = edit.new(body_model.joint_names[j] or 'bone %d' % j)
         b.head, b.tail = (0, 0, 0), (0, skeleton.long[j], 0)
         b.matrix = Matrix((BACK @ skeleton.rest[j]).tolist())
         if skeleton.parent[j] >= 0:
             b.parent = made[skeleton.parent[j]]
-            if parts[0][0].alone[j]:
+            if body_model.alone[j]:
                 if hasattr(b, 'inherit_scale'):
-                    b.inherit_scale = 'NONE'
+                    b.inherit_scale = 'NONE_LEGACY'         # the way it always was
                 else:
                     b.use_inherit_scale = False
     names = [b.name for b in made]
@@ -543,9 +698,25 @@ def make_bones(context, o, actor, name, first):
         arm.data.display_type, arm.show_in_front = 'STICK', True
     else:
         arm.data.draw_type, arm.show_x_ray = 'STICK', True
+    if skeleton.shears():
+        make_helpers(context, arm, names, body_model)
+        skeleton.helped = True
     arm.parent = actor
-    points, weights = skeleton.skin(parts)
-    mesh = body(o, actor, name)[0] and actor.data.copy()
+    make_skin(context, o, actor, arm, skeleton, name)
+    return arm, skeleton
+
+
+def make_skin(context, o, actor, arm, skeleton, name):
+    """What the skeleton moves: everything the actor is made of right now."""
+    parts, names = body(o, actor, name), json.loads(arm.get('ww_helpers') or arm['ww_bones'])
+    points, weights = skeleton.skin([(parts[0].model, None)])
+    points = [points]
+    for x in parts[1:]:
+        p, w = ex.points(x.model, x.on, x.at, skeleton.joint)
+        points.append(p)
+        weights = weights + w
+    points = np.concatenate(points)
+    mesh = actor.data.copy()
     for k in ('ww_mesh', 'ww_of'):
         if k in mesh:
             del mesh[k]
@@ -556,12 +727,13 @@ def make_bones(context, o, actor, name, first):
     groups, same = [skin.vertex_groups.new(name=n) for n in names], {}
     for i, w in enumerate(weights):
         for j, k in w:
-            same.setdefault((j, k), []).append(i)
+            if j >= 0:      # -1 is the middle of the actor, that no bone moves
+                same.setdefault((j, k), []).append(i)
     for (j, k), v in same.items():
         groups[j].add(v, k, 'ADD')
     m = skin.modifiers.new('bones', 'ARMATURE')
     m.object = arm
-    return arm, skeleton
+    return skin
 
 
 def rest_of(arm):
@@ -569,21 +741,21 @@ def rest_of(arm):
     return [bn.rigid(SWAP @ np.array(arm.data.bones[n].matrix_local, float)) for n in json.loads(arm['ww_bones'])]
 
 
-def pose_keys(arm, m, first):
+def pose_keys(arm, m, first, exact):
     """Gives every bone its keys. m: own matrices [bone, frame, 4, 4]"""
     for n, a in zip(json.loads(arm['ww_bones']), m):
         b = arm.pose.bones[n]
         b.rotation_mode = 'QUATERNION'
         size, turn, place = bn.apart(a)
-        keys(b, 'rotation_quaternion', bn.quaternions(turn), .0003, first, arm)
-        for path, v, limit, usual in (('location', place, .01, 0), ('scale', size, .001, 1)):
+        keys(b, 'rotation_quaternion', bn.quaternions(turn), exact * .4, first, arm)
+        for path, v, limit, usual in (('location', place, .01, 0), ('scale', size, exact * 1.8, 1)):
             if np.abs(v - usual).max() > limit:
                 keys(b, path, v, limit, first, arm)
 
 
 def read_pose(context, arm, first, last):
     """Where all bones are at every frame, with everything that pulls at them: [frame, bone, 4, 4]"""
-    scene, names = context.scene, json.loads(arm['ww_bones'])
+    scene, names = context.scene, json.loads(arm.get('ww_helpers') or arm['ww_bones'])
     out, old = np.empty((last - first + 1, len(names), 4, 4)), scene.frame_current
     BUSY[0] = True
     try:
@@ -619,6 +791,8 @@ def remove(objects):
             bpy.data.meshes.remove(mesh)
     for m in [m for m in bpy.data.meshes if m.get('ww_of') and not m.users]:
         bpy.data.meshes.remove(m)
+    for o in NOW.values():      # they may still know one that is gone now
+        o.meshes.clear()
 
 
 def keep_text(scene, text):
@@ -1018,7 +1192,7 @@ def load_map(context, folder, names, stb, only_place=False):
             if re.match(r'model\d*\.b[dm][dl]$', f['name'].lower()):
                 model = models.Model(ce.unpack_yaz0(f['data']))
                 title = '%s %s' % (os.path.splitext(n)[0], os.path.splitext(f['name'])[0])
-                obj = bpy.data.objects.new(title, make_mesh(title, [(model, None)], [model.mesh()]))
+                obj = bpy.data.objects.new(title, make_mesh(title, [Part(model)]))
                 link(context, obj)
                 obj['ww_kind'] = 'map'
                 obj.hide_select = True
@@ -1439,7 +1613,7 @@ class WW_OT_bones(Openable, bpy.types.Operator):
         model = state[1] or next((s[1] for s in states if s[1]), None)
         first, frames, move = step, [0], None
         if self.start == 'now':
-            move = o.movement(state[2])
+            move = o.movement(state[2], name)
             if move is None:
                 raise Oops('%s does no movement at this moment. Choose "No movement" to begin from nothing' % name)
             # from where this movement began, as long as it runs in the scene, but only one round of it
@@ -1454,7 +1628,7 @@ class WW_OT_bones(Openable, bpy.types.Operator):
                 frames[-1] = move.length
         elif self.start == 'other':
             m = self.movement
-            move = o.movement(int(m) if name == 'Link' and m.isdigit() else m)
+            move = o.movement(int(m) if name == 'Link' and m.isdigit() else m, name)
             if move is None:
                 raise Oops('this movement can\'t be read')
             frames = range(move.length + 1)
@@ -1464,7 +1638,7 @@ class WW_OT_bones(Openable, bpy.types.Operator):
         arm, skeleton = make_bones(context, o, actor, model, first)
         BUSY[0] = True
         try:
-            pose_keys(arm, skeleton.to_bones(move, frames, rest_of(arm)), first)
+            pose_keys(arm, skeleton.to_bones(move, frames, rest_of(arm))[0], first, skeleton.exact())
         finally:
             BUSY[0] = False
         bpy.ops.object.mode_set(mode='POSE')
@@ -1502,7 +1676,7 @@ class WW_OT_bck(Openable, bpy.types.Operator):
         if last - first < 1:
             raise Oops('the bones have no keys after %.2f seconds. Go to a later moment, turn some bones and press I' % (first / sc.FPS))
         parts = o.models_for(name, arm['ww_model'] or None)
-        if not parts or len(parts[0][0].parent) != len(json.loads(arm['ww_bones'])):
+        if not parts or len(parts[0].model.parent) != len(json.loads(arm['ww_bones'])):
             raise Oops('the model of %s was not found, or it changed since the bones were made' % name)
         gone = [n for n in json.loads(arm['ww_bones']) if n not in arm.data.bones]
         if gone:
@@ -1514,7 +1688,7 @@ class WW_OT_bck(Openable, bpy.types.Operator):
             raise Oops('LkD00.arc and LkD01.arc were not found. Set "Game" to files/res/Object of your game and open the scene again')
         if number is not None and number not in o.new_link or name != 'Link' and not os.path.exists(own) and o.file(o.arc, file) is not None:
             raise Oops('the game has a movement with the name %s already. Please take another name' % file)
-        skeleton = bn.Skeleton(parts[0][0])
+        skeleton = bn.Skeleton(parts[0].model)
         size, turn, spot = skeleton.from_bones(read_pose(context, arm, first, last), rest_of(arm))
         try:
             data = skeleton.pack(size, turn, spot, {'loop': 2, 'hold the end': 0, 'once': 1, 'back and forth': 4}[self.play])
@@ -1542,6 +1716,41 @@ class WW_OT_bck(Openable, bpy.types.Operator):
         start_movement(context, fresh, name, first, str(number) if name == 'Link' else file, self.play, 1)
         show(scene, scene.frame_current)
         return 'Saved %s, %.2f seconds, %d KB. "Save for the game" puts it into the .arc' % (file, (last - first) / sc.FPS, len(data) // 1024 + 1)
+
+
+@props
+class WW_OT_wear(Openable, bpy.types.Operator):
+    """Shows or hides this. It is only to see how it looks here, the game decides itself what an actor holds"""
+    bl_idname = 'ww.wear'
+    bl_label = 'Show or hide'
+    what = StringProperty()
+
+    def go(self, context):
+        o, scene, obj = self.now(context), context.scene, context.object
+        name = obj['ww_name'] if obj else ''
+        state = state_now(o, scene, name)
+        things = o.things_of(name, state and state[1])
+        on = not next((x[3] for x in things if x[0] == self.what), True)
+        everyone = json.loads(scene.get('ww_wears', '{}'))
+        mine = everyone.setdefault(scene.ww_text, {}).setdefault(name, {})
+        for k, _, _, seen in things:        # only one of a kind at a time
+            if on and seen and kind_of(k) == kind_of(self.what):
+                mine[k] = False
+        mine[self.what] = on
+        scene['ww_wears'] = json.dumps(everyone, sort_keys=True)
+        o, arm = opened(scene), bones_of(scene, name)
+        actor = next((a for a in tagged(scene, 'actor') if a['ww_name'] == name), None)
+        if arm and actor and actor.type == 'MESH':
+            parts = o.models_for(name, arm['ww_model'] or None)
+            if parts and len(parts[0].model.parent) == len(json.loads(arm['ww_bones'])):
+                remove([x for x in tagged(scene, 'skin') if x.parent == arm])
+                make_skin(context, o, actor, arm, bn.Skeleton(parts[0].model), arm['ww_model'] or None)
+        show(scene, scene.frame_current)
+
+
+def state_now(o, scene, name):
+    states = o.plays.get(name)
+    return next((s for s in reversed(states) if s[0] <= scene.frame_current), states[0]) if states else None
 
 
 @props
@@ -1588,6 +1797,16 @@ class WW_PT_panel(bpy.types.Panel):
         c = l.column(align=True)
         c.operator('ww.bones', icon='POSE_HLT')
         c.operator('ww.bck', icon='EXPORT')
+        obj = context.object
+        o = opened(s) if obj and obj.get('ww_kind') in ('actor', 'bones') else None
+        state = state_now(o, s, obj['ww_name']) if o else None
+        things = o.things_of(obj['ww_name'], state and state[1]) if o else []
+        if things:
+            b = l.box().column(align=True)
+            b.prop(s, 'ww_things', icon='TRIA_DOWN' if s.ww_things else 'TRIA_RIGHT', emboss=False)
+            c = b.column_flow(columns=2, align=True)
+            for k, _, _, seen in things if s.ww_things else ():
+                c.operator('ww.wear', text=k, icon='HIDE_OFF' if seen and NEW else 'HIDE_ON' if NEW else 'RESTRICT_VIEW_OFF' if seen else 'RESTRICT_VIEW_ON').what = k
         l.operator('ww.again', icon='FILE_REFRESH')
         r = l.row()
         r.scale_y = 1.6
@@ -1608,7 +1827,7 @@ def on_load(*_):
     NOW.clear()
 
 
-CLASSES = [WW_OT_open, WW_OT_again, WW_OT_save, WW_OT_map, WW_OT_actor, WW_OT_move, WW_OT_bones, WW_OT_bck, WW_OT_wide, WW_PT_panel]
+CLASSES = [WW_OT_open, WW_OT_again, WW_OT_save, WW_OT_map, WW_OT_actor, WW_OT_move, WW_OT_bones, WW_OT_bck, WW_OT_wear, WW_OT_wide, WW_PT_panel]
 
 
 def register():
@@ -1622,6 +1841,7 @@ def register():
                                'Only needed when the cutscene is somewhere else, so Link, the others and the map can be shown')
     s.ww_map = StringProperty(options={'HIDDEN'})
     s.ww_others = StringProperty(options={'HIDDEN'})
+    s.ww_things = BoolProperty(name='What it wears and holds', default=True, description='Opens or closes this list')
     bpy.app.handlers.frame_change_post.append(on_frame)
     bpy.app.handlers.load_post.append(on_load)
 
@@ -1629,7 +1849,7 @@ def register():
 def unregister():
     bpy.app.handlers.frame_change_post.remove(on_frame)
     bpy.app.handlers.load_post.remove(on_load)
-    for n in ('ww_text', 'ww_base', 'ww_length', 'ww_game', 'ww_map', 'ww_others'):
+    for n in ('ww_text', 'ww_base', 'ww_length', 'ww_game', 'ww_map', 'ww_others', 'ww_things'):
         delattr(bpy.types.Scene, n)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

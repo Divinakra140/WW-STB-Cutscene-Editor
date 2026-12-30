@@ -77,9 +77,18 @@ class Picture:
     def __init__(self, name, rgba, wrap):
         self.name, self.rgba, self.wrap = name, rgba, wrap
 
-    def png(self):
-        h, w = self.rgba.shape[:2]
-        raw = b''.join(b'\0' + self.rgba[y].tobytes() for y in range(h))
+    def png(self, double=(False, False), solid=False):
+        """double: also draws the mirrored picture behind it, to the right or below. solid: nothing can be seen
+        through"""
+        a = self.rgba
+        if solid:
+            a = a.copy()
+            a[..., 3] = 255
+        for axis in (1, 0):
+            if double[1 - axis]:
+                a = np.concatenate([a, a[:, ::-1] if axis else a[::-1]], axis)
+        h, w = a.shape[:2]
+        raw = b''.join(b'\0' + a[y].tobytes() for y in range(h))
 
         def part(kind, d):
             return struct.pack('>I', len(d)) + kind + d + struct.pack('>I', zlib.crc32(kind + d) & 0xffffffff)
@@ -168,7 +177,9 @@ class Model:
         self.weights(sec[b'DRW1'], sec[b'EVP1'])
         self.points(sec[b'VTX1'])
         self.shapes(sec[b'SHP1'])
-        self.materials(sec[b'MAT3'], sec[b'TEX1'])
+        # a few old models have MAT2, where the numbers are at other places
+        old = b'MAT3' not in sec
+        self.materials(sec[b'MAT2' if old else b'MAT3'], sec[b'TEX1'], *(0x138, 0x70, 12) if old else (0x14c, 0x84, 15))
 
     def joints(self, b):
         n = get('>H', b, 8)[0]
@@ -217,6 +228,8 @@ class Model:
             self.back[:, :3] = np.frombuffer(e, '>f4', count * 12, m).reshape(count, 3, 4)
             self.back[:, 3, 3] = 1
             self.back[~np.isfinite(self.back).all(axis=(1, 2))] = 0
+        # old models have a few empty ones at the end that nothing uses
+        self.draw = [(k, x) if x < len(self.mix if k else self.parent) else (0, 0) for k, x in self.draw]
 
     def points(self, b):
         p, starts, kinds = get('>I', b, 8)[0], get('>13I', b, 12), {}
@@ -290,7 +303,7 @@ class Model:
                             out += [(v[j], v[j + 1], v[j + 2]), (v[j], v[j + 2], v[j + 3])]
             self.tris.append(out)
 
-    def materials(self, m, t):
+    def materials(self, m, t, size, at_pictures, table):
         """Every material gets its first real picture (not the ones for the light)."""
         n = get('>H', t, 8)[0]
         o, names = get('>2I', t, 12)
@@ -303,20 +316,43 @@ class Model:
             infos.append((names[i], e + get('>I', t, e + 28)[0], kind, w, h, e + po, pk, (wx, wy)))
         count = get('>H', m, 8)[0]
         at, remap, m_names = get('>3I', m, 12)
-        m_names, numbers = names_at(m, m_names), get('>I', m, 12 + 4 * 15)[0]
-        self.material = []
+        m_names, numbers = names_at(m, m_names), get('>I', m, 12 + 4 * table)[0]
+        self.material, self.solid, self.unseen = [], set(), set()
         for i in range(count):
-            e = at + 0x14c * get('>H', m, remap + 2 * i)[0]
-            use = [get('>H', m, numbers + 2 * x)[0] for x in get('>8H', m, e + 0x84) if x != 0xffff]
+            e = at + size * get('>H', m, remap + 2 * i)[0]
+            use = [get('>H', m, numbers + 2 * x)[0] for x in get('>8H', m, e + at_pictures) if x != 0xffff]
             use = [x for x in use if x < n]
             good = [x for x in use if not re.match(r'^(Z[AB]?toon|toon|ZA|ZB|.*_dummy|cy_kankyo)', infos[x][0], re.I)] or use
-            self.material.append((m_names[i], infos[good[0]] if good else None))
+            info = infos[good[0]] if good else None
+            if re.search(r'dam[AB](\(\d+\))?$', m_names[i] or ''):
+                # the game draws the eyes three times, and two of them are only there so hair can't hide them
+                self.unseen.add(i)
+            pupil = next((infos[x] for x in use if 'hitomi' in (infos[x][0] or '').lower()), None)
+            if size == 0x14c and pupil and pupil != info:
+                # the pupil is a picture of its own, that can move over the eye
+                k = get('>H', m, e + 0x4a)[0]
+                move = get('>2f', m, get('>I', m, 0x40)[0] + 100 * k + 28) if k != 0xffff else (0, 0)
+                info += (pupil, move)
+            self.material.append((m_names[i], info))
+            if size == 0x14c:
+                # the game doesn't always use the see-through parts of a picture
+                test, mix = m[get('>I', m, 0x6c)[0] + 8 * get('>H', m, e + 0x146)[0]:][:5], m[get('>I', m, 0x70)[0] + 4 * get('>H', m, e + 0x148)[0]]
+                if m[e] == 1 and mix == 0 and test[0] == 7 and test[3] == 7:
+                    self.solid.add(i)
 
     def picture(self, info):
-        if info[0] not in self.pictures:
-            name, at, kind, w, h, pal, pal_kind, wrap = info
-            self.pictures[info[0]] = Picture(name, decode(self.tex, at, kind, w, h, pal, pal_kind), wrap)
-        return self.pictures[info[0]]
+        name = info[0] if len(info) < 9 else '%s and %s' % (info[0], info[8][0])
+        if name not in self.pictures:
+            _, at, kind, w, h, pal, pal_kind, wrap = info[:8]
+            a = decode(self.tex, at, kind, w, h, pal, pal_kind)
+            if len(info) > 8:
+                b, (x, y) = self.picture(info[8]).rgba, info[9]
+                row = np.clip(((np.arange(h) + .5) / h + y) * len(b), 0, len(b) - 1).astype(int)
+                column = np.clip(((np.arange(w) + .5) / w + x) * len(b[0]), 0, len(b[0]) - 1).astype(int)
+                a = a.copy()
+                a[..., :3] = (a[..., :3].astype(int) * b[row][:, column, :3] // 255).astype(np.uint8)
+            self.pictures[name] = Picture(name, a, wrap)
+        return self.pictures[name]
 
     # ---------------------------------------------------------------------- the finished thing
 
@@ -324,7 +360,7 @@ class Model:
         """Gives (triangles, uv for every corner, material for every triangle). The points come from pose()."""
         index, faces, uv, mats = {}, [], [], []
         for shape, material in self.order:
-            for tri in self.tris[shape]:
+            for tri in self.tris[shape] if material not in self.unseen else ():
                 f = [index.setdefault((x[0], x[1]), len(index)) for x in tri]
                 if len(set(f)) < 3:
                     continue
@@ -365,9 +401,9 @@ class Model:
             return done[i]
         return [world(i) for i in range(len(m))]
 
-    def pose(self, movement=None, f=0., root=None):
+    def pose(self, movement=None, f=0., root=None, at=None):
         """All points, in the directions of the game."""
-        w = self.joints_at(movement, f)
+        w = self.joints_at(movement, f) if at is None else at
         if root is not None:
             w = [root @ x for x in w]
         m = np.zeros((len(self.draw), 4, 4))

@@ -211,9 +211,13 @@ The file will never be the same again, and you can't undo it in Blender, so you 
 I'm sure" first. It's a good idea to leave "Keep a backup of the old file" on. The very first
 version is always kept in the folder "original", and later ones go into the folder "backup".
 
+The actors have all their parts, like heads, hair, hands and masks. If you select an actor, you can
+show or hide its weapons and other things under "What it wears and holds". That is only to see how
+it looks in Blender. The code of the game decides what an actor holds.
+
 To take an actor out again, delete its part in the text. Sounds, words and particles are not shown
-in Blender, so you change those in the text. The eyes and colors can look a bit different from the
-game, because the game mixes several pictures for them.
+in Blender, so you change those in the text. The eyes always look straight ahead here, and the
+colors can look a bit different from the game, because the game mixes several pictures for them.
 
 
 Making your own movements
@@ -241,7 +245,8 @@ again with the same name.
 
 The skeleton stays in your Blender file, so save that too. If you want to start over, delete the
 object that ends with "bones". Don't rename or delete single bones, because the game needs all of
-them.
+them. Some characters also have hidden helper bones, which squash and stretch the model exactly
+like the game does. You don't need to do anything with them.
 
 The movements of Link are not in the scene. They are in a shared file, LkD00.arc or LkD01.arc. If
 you made one for him and save a separate .arc file, you find that file next to the new Demo .arc

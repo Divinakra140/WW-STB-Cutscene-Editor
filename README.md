@@ -24,6 +24,12 @@
 - Warning: if you pick a Demo .arc file on its own, away from an extracted game, the tool can't find the map. You only see the characters in Blender without any map. Then you have to press "Show a map" and pick the map yourself. Pick the room, like Room0.arc from a folder in files/res/Stage, and leave Stage.arc next to it, because it says where the scene starts. Make sure to pick the right room or the room you already changed the cutscene to in [Winditor](https://github.com/LordNed/Winditor), see below...
 - The same happens with a new cutscene that no map of the game plays yet.
 
+## What the characters wear and hold
+
+- The actors have all their parts, like heads, hair, hands, masks and tails, in the same place where the game puts them. They also move with the bones when you pose an actor yourself.
+- Select an actor and look under "What it wears and holds". There you can show or hide its weapons and other things with one click. Link has his swords, shields, items and other hands there.
+- This is only to see how it looks in Blender. The code of the game decides what an actor holds in the cutscene.
+
 ## How to save it from Blender
 
 - Press "Save for the game". A window asks you how you want to save it.
@@ -49,7 +55,7 @@
 - For Demo06, 08, 21, 23, 34, 41 and 44, the code looks for the event by its name. Keep the name of the event, and if objects or characters in the map belong to the scene, bring them along.
 - This list was made by searching the USA version of the game. The game has 42 Demo files with cutscenes. The other 23 only seem to need changes in the map in winditor described above, but it's possible that something is missing here.
 
-## What it can't do yet
+## Good to know
 
 - Sounds, words and particles are not shown in Blender, but you can change the sounds and particles in the text. The words people say are in another file of the game. The small scenes that are stored in the maps, like opening a door, are not .stb files. Winditor can edit those.
 

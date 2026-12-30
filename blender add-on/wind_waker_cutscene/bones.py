@@ -54,7 +54,14 @@ def apart(m):
     """Sizes, turns and places of matrices [..., 4, 4]. A mirrored one gets sizes below zero."""
     size = np.linalg.norm(m[..., :3, :3], axis=-2)
     size = np.where(np.linalg.det(m[..., :3, :3])[..., None] < 0, -size, size)
-    return size, m[..., :3, :3] / np.where(np.abs(size) < 1e-9, 1e-9, size)[..., None, :], m[..., :3, 3]
+    turn = m[..., :3, :3] / np.where(np.abs(size) < 1e-9, 1e-9, size)[..., None, :]
+    # the nearest real turn, if it is slanted
+    slant = np.abs(np.swapaxes(turn, -1, -2) @ turn - np.eye(3)).max((-1, -2)) > 1e-7
+    if slant.any():
+        u, _, v = np.linalg.svd(turn[slant])
+        u[..., 2] *= np.sign(np.linalg.det(u @ v))[:, None]
+        turn[slant] = u @ v
+    return size, turn, m[..., :3, 3]
 
 
 def rigid(m):
@@ -79,7 +86,12 @@ def turn_to(way):
     return k
 
 
-TINY = .001
+TINY = .0001
+
+
+def sane(place):
+    """Things that are hidden with a size of 0 can have a senseless place in the files of the game, trillions of units away."""
+    return np.where(np.abs(place) < 1e7, place, 0)
 
 
 class Skeleton:
@@ -88,12 +100,17 @@ class Skeleton:
     def __init__(self, model):
         n = len(model.parent)
         self.model, self.parent = model, model.parent
-        local = matrices(np.ones_like(model.rest[0]), *model.rest[1:])
+        self.helped = False     # if there are helper bones, that squash things exactly like the game
+        local = matrices(np.ones_like(model.rest[0]), model.rest[1], sane(model.rest[2]))
         used = {j for mix in model.mix for j, _ in mix}
         q = [None] * n
         for j in self.order():
+            m = None
             if j in used and j < len(model.back) and abs(np.linalg.det(model.back[j])) > 1e-9:
-                q[j] = rigid(np.linalg.inv(model.back[j]))
+                m = np.linalg.inv(model.back[j])
+            # a joint without any size has no real place there
+            if m is not None and np.abs(m[:3, 3]).max() < 1e5:
+                q[j] = rigid(m)
             else:
                 m = rigid(local[j])
                 q[j] = m if self.parent[j] < 0 else q[self.parent[j]] @ m
@@ -139,73 +156,129 @@ class Skeleton:
         return [np.linalg.inv(a) @ b for a, b in zip(self.joint, rest)]
 
     def to_bones(self, movement, frames, rest):
-        """Own matrices for every bone and frame, like Blender wants them: [bone, frame, 4, 4]"""
+        """Own matrices for every bone and frame, like Blender wants them, and where the bones are then: [bone, frame, 4, 4]"""
         k, n = self.lean(rest), len(self.parent)
         now, still = np.empty((n, len(frames), 4, 4)), self.model.rest
+        pure = np.empty_like(now)
         for i, f in enumerate(frames):
             s, r, t = [x.copy() for x in still]
             if movement:
                 m = min(movement.count, n)
                 for a, b in zip((s, r, t), movement.at(f)):
                     a[:m] = b[:m]
+            t = sane(t)
             # something of size 0 can't be turned any more, so it is only very small
             now[:, i] = self.model.own(np.where(np.abs(s) < TINY, TINY, s), r, t)
-        out = np.empty_like(now)
+            if self.helped:
+                pure[:, i] = matrices(np.where(np.abs(s) < TINY, TINY, s), r, t)
+        out, pose = np.empty_like(now), np.empty_like(now)
         for j in self.order():
             p = self.parent[j]
             if p >= 0:
                 now[j] = now[p] @ now[j]
-        for j, p in enumerate(self.parent):
             bone = now[j] @ k[j]
-            if p < 0:
-                out[j] = np.linalg.inv(rest[j]) @ bone
+            if self.helped:
+                # the bones get exactly what the joints have, and the helpers do the rest
+                before = np.linalg.inv(rest[j]) @ (rest[p] @ np.linalg.inv(k[p]) if p >= 0 else np.eye(4))
+                size, turn, place = apart(before @ pure[j] @ k[j])
+                out[j], out[j, :, 3, 3] = 0, 1
+                out[j, :, :3, :3], out[j, :, :3, 3] = turn * size[:, None, :], place
+                pose[j] = bone
                 continue
-            above, off = now[p] @ k[p], np.linalg.inv(rest[p]) @ rest[j]
-            out[j] = np.linalg.inv(above @ off) @ bone
-            if self.model.alone[j]:
+            above = pose[p] @ np.linalg.inv(rest[p]) @ rest[j] if p >= 0 else rest[j][None]
+            around = above[:, :3, :3]
+            if p >= 0 and self.model.alone[j]:
                 # these bones don't take over the size in Blender either, but their place does
-                a = above[:, :3, :3] / np.maximum(np.linalg.norm(above[:, :3, :3], axis=1), 1e-12)[:, None, :]
-                out[j, :, :3, :3] = np.linalg.inv(a @ off[:3, :3]) @ bone[:, :3, :3]
-        return out
+                around = pose[p][:, :3, :3] / np.maximum(np.linalg.norm(pose[p][:, :3, :3], axis=1), 1e-12)[:, None, :]
+                around = around @ (np.linalg.inv(rest[p]) @ rest[j])[:3, :3]
+            own = np.linalg.inv(above) @ bone
+            own[:, :3, :3] = np.linalg.inv(around) @ bone[:, :3, :3]
+            size, turn, place = apart(own)
+            out[j], out[j, :, 3, 3] = 0, 1
+            out[j, :, :3, :3], out[j, :, :3, 3] = turn * size[:, None, :], place
+            # what Blender shows. That isn't always the same, because it can't squash something in every direction
+            pose[j], pose[j, :, :3, 3] = above @ out[j], bone[:, :3, 3]
+            pose[j, :, :3, :3] = around @ out[j, :, :3, :3]
+        return out, pose
+
+    def shears(self):
+        """If a joint of this model can bend the ones after it out of shape: one that takes over the size of the joint before it,
+        and has others behind it that don't."""
+        free, kids = [p >= 0 and not a for p, a in zip(self.parent, self.model.alone)], self.parent
+        return any(free[p] for j, p in enumerate(kids) if p >= 0 and self.model.alone[j])
 
     def from_bones(self, pose, rest):
         """The matrices of all bones [frame, bone, 4, 4] as numbers of the game: sizes, turns, places [frame, bone, 3]"""
         back = np.array([np.linalg.inv(x) for x in self.lean(rest)])
         j = np.einsum('fbij,bjk->fbik', pose, back)
-        size, turn, place = np.empty(j.shape[:2] + (3,)), np.empty(j.shape[:2] + (3,)), np.empty(j.shape[:2] + (3,))
+        size, turn, place = [np.empty(j.shape[:2] + (3,)) for _ in range(3)]
         for b in self.order():
             p = self.parent[b]
             own = j[:, b] if p < 0 else np.linalg.inv(j[:, p]) @ j[:, b]
             if p >= 0 and self.model.alone[b]:
-                own[:, :3, :3] *= size[:, p][:, :, None]
-            size[:, b], a, place[:, b] = apart(own)
+                own[:, :3, :3] *= np.where(np.abs(size[:, p]) < TINY, TINY, size[:, p])[:, :, None]
+            s, a, place[:, b] = apart(own)
+            size[:, b] = np.where(np.abs(s) < 2 * TINY, 0, s)
             turn[:, b] = angles(a, self.model.rest[1][b])
-        return np.where(np.abs(size) < 2 * TINY, 0, size), turn, place
+        return size, turn, place
+
+    def exact(self):
+        """How exact the turns have to be. On a giant the smallest turn moves the far end a lot."""
+        big = max(np.linalg.norm(q[:3, 3]) for q in self.joint)
+        return min(max(.0005 * 150 / max(big, 1), .0001), .0005)
 
     def pack(self, size, turn, place, loop=2):
-        """The .bck. On a giant the smallest turn moves the far end a lot, so there the turns are kept more exactly."""
-        big = max(np.linalg.norm(q[:3, 3]) for q in self.joint)
-        return pack_bck(size, turn, place, loop, min(max(.0005 * 150 / max(big, 1), .0001), .0005))
+        """The .bck."""
+        return pack_bck(size, turn, place, loop, self.exact())
+
+
+def round_off(k, v, unit, limit):
+    """The file only has whole numbers for turns and how fast they change. Over many frames that adds up, so long pieces get
+    another key in the middle, on the same way."""
+    def at(p, q, t):
+        size = q[0] - p[0]
+        x = (t - p[0]) / size
+        now = (1 - (3 - 2 * x) * x * x) * p[1] + (3 - 2 * x) * x * x * q[1] + (x - 1) ** 2 * x * size * p[3] + (x - 1) * x * x * size * q[2]
+        fast = (6 * x * x - 6 * x) / size * (p[1] - q[1]) + (3 * x * x - 4 * x + 1) * p[3] + (3 * x * x - 2 * x) * q[2]
+        return now, fast
+    out, todo = [k[0]], list(k[1:])
+    while todo:
+        p, q = out[-1], todo[0]
+        t = np.arange(p[0], q[0] + 1)
+        rough = [[x[0]] + [round(y * unit) / unit for y in x[1:]] for x in (p, q)]
+        if q[0] - p[0] < 4 or np.abs(at(rough[0], rough[1], t)[0] - v[p[0]:q[0] + 1]).max() <= limit + .75 / unit:
+            out.append(todo.pop(0))
+            continue
+        m = (p[0] + q[0]) // 2
+        x, fast = at(p, q, m)
+        todo.insert(0, (m, float(x), float(fast), float(fast)))
+    return out
 
 
 def pack_bck(size, turn, place, loop=2, exact=.0005):
     """A .bck out of the numbers for every frame: [frame, joint, 3], turns in radians."""
     frames, joints = size.shape[:2]
-    keys = []
+    keys, turns = [], {}
     for j in range(joints):
         for axis in range(3):
-            for a, limit in ((size, .001), (turn, exact), (place, .01)):
+            for kind, (a, limit) in enumerate(((size, .001), (turn, exact), (place, .01))):
                 v = a[:, j, axis]
+                if kind == 1:       # whole turns more or less are the same, and small numbers are kept more exactly
+                    v = v - 2 * math.pi * round((v.max() + v.min()) / 4 / math.pi)
                 if v.max() - v.min() < limit:
                     x = float(v[0])
                     keys.append([(0, 1. if a is size and abs(x - 1) < limit else x, 0, 0)])
                 else:
+                    if kind == 1:
+                        turns[len(keys)] = v
                     keys.append([(t, x[0], b[0], c[0]) for t, x, b, c in fit(v[:, None], limit)])
     top = max([abs(x) for i, k in enumerate(keys) if i % 3 == 1 for q in k for x in q[1:]] or [0]) * 32768 / math.pi
     shift = 0
-    while top / (1 << shift) > 32700:
+    while top / (1 << shift) > 32767.4:
         shift += 1
     unit = 32768 / math.pi / (1 << shift)
+    for i, v in turns.items():
+        keys[i] = round_off(keys[i], v, unit, exact)
     pools, seen, table = ([], [], []), ({}, {}, {}), []
     for i, k in enumerate(keys):
         kind = i % 3
@@ -216,7 +289,8 @@ def pack_bck(size, turn, place, loop=2, exact=.0005):
             v, two = (number(k[0][1]),), 0
         else:
             two = int(any(number(b) != number(c) for _, _, b, c in k))
-            v = tuple(y for t, x, b, c in k for y in ((t, number(x), number(b), number(c)) if two else (t, number(x), number(b))))
+            when = int if kind == 1 else float
+            v = tuple(y for t, x, b, c in k for y in ((when(t), number(x), number(b), number(c)) if two else (when(t), number(x), number(b))))
         at = seen[kind].get(v)
         if at is None:
             at = seen[kind][v] = len(pools[kind])
