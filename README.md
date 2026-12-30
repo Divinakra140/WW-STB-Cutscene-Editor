@@ -1,5 +1,8 @@
 # **WW-STB-Cutscene-Editor**
 
+![Uploading Screenshot 2026-12-30 at 1.19.07 AM.png…]()
+
+
 - There are two kinds of cutscenes in Wind Waker, STB (live, difficult to mod, smaller file size) and prerendered (thp movie files, easier to mod, large file size) This Repo is focued on STB cutscenes while [the other repo is for modding prerendered cutscenes](https://github.com/Divinakra140/Wind-Waker-MP4-THP-Converter). There are only two prerendered thp movies in the game: the intro tapestry and the credits at the end. The rest of the in game cutscenes are STB.
 - The live cutscenes come in the form of a demo.arc inside the files/res/object folder. The STB file usually sits inside the demo.arc and the data inside an STB file changes where people stand, how the camera moves and when a sound plays. 
 - STB's are data files that no one knew how to read, until the section of the main.dol was decompiled that control cutscenes which told me how STB's work. So I made a tool that can convert the STB into plain text and back, as well as a blender add-on that takes all your visual scenes made and converts them into that same text, then back to stb then back to an a demo.arc.
