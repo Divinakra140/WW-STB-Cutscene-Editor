@@ -164,7 +164,7 @@ Add-ons, and Install from Disk in the little menu in the corner.
 In Blender 2.79, also press "Save User Settings" at the bottom of that window. Otherwise the add-on
 is switched off again the next time you start Blender.
 
-You find it in the 3D view, in the tab "Wind Waker". In Blender 2.79 it's on the left side, and T
+You find it in the 3D view, in the tab "WW Cutscene". In Blender 2.79 it's on the left side, and T
 shows and hides that side. In newer versions it's on the right side, and there it's the key N.
 
 Extract the whole game first. In Dolphin, right-click the game, go to Properties, then Filesystem,
@@ -172,14 +172,22 @@ right-click the disc and pick Extract Entire Disc. Keep the folders the way they
 add-on looks for the models and the maps in there.
 
 Press "Open a cutscene" and pick a Demo .arc file in files/res/Object of the extracted game, or the
-text of a scene you already have. The camera and all the actors show up, and they do their
-movements when you play the scene. The add-on also finds the map where the scene takes place, shows
-it and puts everything in the right spot. The panel says which map it is. If more than one map plays
-the scene, the panel tells you the others, and you can switch with "Show a map".
+text of a scene you already have. The camera and all the actors show up, and they do their movements when you play the
+scene. The add-on also finds the map where the scene takes place, shows it and puts everything in
+the right spot. The panel says which map it is. If more than one map plays the scene, the panel
+tells you the others, and you can switch with "Show a map".
 
-Warning: if the Demo .arc file is not inside of an extracted game, the add-on can't find the map,
-and Link or Zelda may be only a simple figure. Then set "Game" to the folder of your extracted game and
-open the scene again. Without an extracted game you have to pick the map yourself.
+Not every model of a scene is inside of its Demo .arc file. Main characters like Link or Zelda have a
+file of their own, like Link.arc or Pz.arc. If the add-on can't find one of them, you see a simple
+white figure instead, and a window tells you which files are missing. This is normal, and nothing is
+wrong with your .arc file. It happens if you open a scene from a folder that only has the files you
+changed. In that window you can pick a complete extracted game, for example the original one. You
+only have to do this once. Your own files always come first. Only the characters and maps that are
+missing come from the complete game, and nothing in it gets changed. You can change it later under
+"Game" in the panel.
+
+Warning: if the Demo .arc file is not inside of an extracted game and you didn't pick one either, the
+add-on can't find the map, and you have to pick it yourself.
 
 Your view starts where the camera of the cutscene is. The maps are big, so it's easy to get lost in
 them. Then press "Go to the scene". If you select an actor first, the button brings you to that
@@ -197,8 +205,9 @@ and press I to make a key. 30 frames are one second. For another camera, add one
 the timeline and bind the camera to it with Ctrl and B, and the game cuts to it at that moment. To
 make a scene longer or shorter, change the end of the timeline.
 
-"New actor" puts one of the models of the scene at the 3D cursor. For your own model, put it in the
-folder "files to add" and press "Read the text again" first. "Movement from here on" gives the
+"New actor" puts one of the models of the scene at the 3D cursor. For your own model, press "Save
+for the game" once, so the cutscene has its folder. Then put the model in the folder "files to add"
+in there and press "Read the text again" first. "Movement from here on" gives the
 selected actor another movement, starting at the time you are at. It works for Link too.
 
 When you are done, press "Save for the game". It writes what you moved into the text and saves the
@@ -207,13 +216,21 @@ kept in the folder "older texts". If you change the text yourself while the scen
 Blender, save in Blender first and press "Read the text again" afterwards.
 
 A window asks you how you want to save it. "Make a separate .arc file" puts the new one in the
-folder "new" and leaves the file you opened alone. Your game doesn't change until you copy the new
-one into it yourself.
+folder "new" inside the folder of your cutscene and leaves the file you opened alone. Your game
+doesn't change until you copy the new one into it yourself.
 
 "Replace the .arc file I opened" writes the scene right into that file, so there is no second one.
-The file will never be the same again, and you can't undo it in Blender, so you have to tick "Yes,
-I'm sure" first. It's a good idea to leave "Keep a backup of the old file" on. The very first
-version is always kept in the folder "original", and later ones go into the folder "backup".
+The file will never be the same again, and you can't undo it in Blender. It's a good idea to leave
+"Keep a backup of the old file" on. If you switch it off, a second window asks you if you are sure.
+With the backup on, the folder you pick is only for the backup and your text. The .arc file stays
+where it is. The very first version is always kept in the folder "original", and later ones go into
+the folder "backup".
+
+The first time, you also pick a folder for your cutscene files when you press the button at the
+bottom. Only replacing the file without a backup doesn't need one. Pick a folder outside of your
+game, for example in Documents. You only have to do this once, and you can change it later under
+"Saved in" in the panel. Every cutscene you save gets its own folder in there, like "Demo43
+cutscene".
 
 The actors have all their parts, like heads, hair, hands and masks. If you select an actor, you can
 show or hide its weapons and other things under "What it wears and holds". That is only to see how
@@ -271,8 +288,10 @@ actor. The bones have to be the same ones as in the model, in the same order.
 
 Good to know
 
-If you open a scene right in the folder of your extracted game, the folder with your text ends up
-there too. Move it somewhere else before you build a new disc, or the disc gets bigger for nothing.
+The Blender add-on saves nothing extra in your game folder. The text tool without Blender still makes
+its folder next to the .arc file. If that is right in your extracted game, move the folder somewhere
+else before you build a new disc, or the disc gets bigger for nothing. If you move it into your
+cutscenes folder, the add-on finds it there. That also works with folders from an older version.
 
 The tool was tested with all the scenes of the original American game. It turned every one of them
 into text and back, and every one came out exactly the same. It checks this again each time, so

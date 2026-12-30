@@ -515,21 +515,25 @@ def note(kind, name, code, d, files, more):
 class More:
     """Optional names from other files of the game, only for comments."""
 
-    def __init__(self, folder):
+    def __init__(self, folders):
+        """folders: one folder with the files of the game, or more of them. Each file comes from the first one that has it."""
         self.messages, self.links, self.mine, self.link_names, self.link_name = {}, [], {}, [], ''
-        if not folder:
-            return
+        folders = [folders] if isinstance(folders, str) else folders or []
         for n in ('LkD00.arc', 'LkD01.arc'):
+            for folder in folders:
+                try:
+                    self.links.append(Files(Arc(read(os.path.join(folder, n)))).by_id)
+                    self.link_names.append(n)
+                    break
+                except (OSError, Oops, struct.error, IndexError, ValueError):
+                    pass
+        for folder in folders:
             try:
-                self.links.append(Files(Arc(open(os.path.join(folder, n), 'rb').read())).by_id)
-                self.link_names.append(n)
-            except (OSError, Oops, struct.error, IndexError, ValueError):
+                arc = Arc(read(os.path.join(folder, '..', 'Msg', 'bmgres.arc')))
+                self.read_bmg(next(f['data'] for f in arc.real() if f['name'].endswith('00.bmg')))
+                break
+            except (OSError, Oops, StopIteration, struct.error, IndexError, ValueError):
                 pass
-        try:
-            arc = Arc(open(os.path.join(folder, '..', 'Msg', 'bmgres.arc'), 'rb').read())
-            self.read_bmg(next(f['data'] for f in arc.real() if f['name'].endswith('00.bmg')))
-        except (OSError, Oops, StopIteration, struct.error, IndexError, ValueError):
-            pass
 
     def read_bmg(self, b):
         p, parts = 32, {}
@@ -1033,14 +1037,15 @@ def safe_text(b, title, files, more):
     return s
 
 
-def open_arc(path):
+def open_arc(path, folder=None, places=None):
+    """Makes the folder with the text. Without folder it goes next to the .arc file. places: where the other files of the game are."""
     here, name = os.path.split(os.path.abspath(path))
     arc = Arc(read(path))
-    files, more = Files(arc), More(here)
+    files, more = Files(arc), More(places or here)
     scenes = [f for f in arc.real() if f['name'].lower().endswith('.stb')]
     if not scenes:
         raise Oops('there is no cutscene (.stb) in %s' % name)
-    folder = os.path.join(here, os.path.splitext(name)[0] + ' cutscene')
+    folder = folder or os.path.join(here, os.path.splitext(name)[0] + ' cutscene')
     if os.path.exists(folder):
         raise Oops('the folder "%s" is already there. Rename it or move it away first, so your work in it is safe' % os.path.basename(folder))
     texts = [(os.path.splitext(f['name'])[0] + '.txt', safe_text(f['data'], '%s from %s' % (f['name'], name), files, more)) for f in scenes]
@@ -1126,10 +1131,10 @@ def save_arc(folder, over=None, keep=None):
         f['data'] = new
     data = arc.build()
     if over:
-        link = link_arc(folder, next((p for n, p in over.items() if n != arcs[0]), None))
+        link = link_arc(folder, next((p for n, p in over.items() if n != arcs[0] and os.path.isfile(p)), None))
         made = [(over[arcs[0]], data)] + ([(over[link[0]], link[1].build())] if link else [])
         for p, _ in made:
-            if keep:
+            if keep and os.path.isfile(p):
                 keep(p)
         for p, b in made:
             write(p, b)

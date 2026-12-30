@@ -23,8 +23,9 @@
 - In the Blender add-on, press "Open a cutscene" and pick a Demo .arc file that is inside of the extracted game, in files/res/Object. The tool finds the map this cutscene takes place in, shows it, and puts the scene in the right spot.
 - Your view starts where the camera of the cutscene is. If you get lost in the map, press "Go to the scene". If you select an actor first, the button brings you to that actor.
 - Warning: if you pick a Demo .arc file on its own, away from an extracted game, the tool can't find the map. You only see the characters in Blender without any map. Then you have to press "Show a map" and pick the map yourself. Pick the room, like Room0.arc from a folder in files/res/Stage, and leave Stage.arc next to it, because it says where the scene starts. Make sure to pick the right room or the room you already changed the cutscene to in [Winditor](https://github.com/LordNed/Winditor), see below...
-- Some characters, like Link or Zelda, are then only simple grey figures, because their models are in other files of the game. To fix that, set "Game" in the add-on to the files/res/Object folder of your extracted game and open the cutscene again.
-- A folder with only your changed files is not enough. The add-on needs all the files of the game to show everything.
+- Not every model of a cutscene is inside of its Demo .arc file. Main characters like Link or Zelda have a file of their own, like Link.arc or Pz.arc. If the add-on can't find one of them, you see a simple white figure instead, and a window tells you which files are missing. This is normal, and nothing is wrong with your .arc file.
+- This happens if you open a cutscene from a folder that only has the files you changed. In that window you can pick a complete extracted game, for example the original one. You only have to do this once.
+- Your own files always come first. Only the characters and maps that are missing come from the complete game, and nothing in it gets changed. You can change it later under "Game" in the panel.
 - A new cutscene that no map of the game plays yet also opens without a map, so you have to pick one with "Show a map".
 
 ## What the characters wear and hold
@@ -35,9 +36,11 @@
 
 ## How to save it from Blender
 
-- Press "Save for the game". A window asks you how you want to save it.
-- "Make a separate .arc file" leaves the file you opened alone. The new one is in the folder "new", and your game doesn't change until you copy it into the game yourself.
-- "Replace the .arc file I opened" writes the scene right into that file, so there is no second one. It will never be the same again, and you can't undo it in Blender, so you have to tick "Yes, I'm sure" first. Leave "Keep a backup of the old file" on. The very first version is always kept in the folder "original", and later ones go into the folder "backup".
+- Press "Save for the game". A window asks you if you want a separate .arc file, or if the one you opened gets replaced.
+- The first time, you also pick a folder for your cutscene files when you press the button at the bottom. Only replacing the file without a backup doesn't need one. Pick a folder outside of your game, for example in Documents. You only have to do this once, and you can change it later under "Saved in" in the panel.
+- Every cutscene you save gets its own folder in there, like "Demo43 cutscene", with its text, the original .arc file, the new one and your backups.
+- "Make a separate .arc file" leaves the file you opened alone. The new one is in the folder "new" inside the folder of the cutscene, and your game doesn't change until you copy it into the game yourself.
+- "Replace the .arc file I opened" writes the scene right into that file, so there is no second one. It will never be the same again, and you can't undo it in Blender. If you switch off the backup, a second window asks you if you are sure. With the backup on, the folder you pick is only for the backup and your text. The .arc file stays where it is. Leave "Keep a backup of the old file" on. The very first version is always kept in the folder "original", and later ones go into the folder "backup".
 - If you made a movement for Link, LkD00.arc or LkD01.arc is saved the same way, because his movements are in there.
 - Save your .blend file too. The bones of the actors you posed are only in there, and you need them if you want to change a movement later.
 
@@ -47,7 +50,7 @@
 - If there is also a LkD00.arc or LkD01.arc in the folder "new", copy that one too. Link needs it for his new movement. Do this before you start with the next cutscene, so nothing gets lost.
 - If you replaced the .arc file inside of your extracted game, it's already in there.
 - Dolphin can play the extracted game right away if you open main.dol in the folder sys. To make an ISO again, use [GCFT](https://github.com/LagoLunatic/GCFT).
-- Before you make an ISO, move the folder that ends with "cutscene" out of files/res/Object. It has your text and your backups in it, and the ISO would only get bigger for nothing.
+- The Blender add-on saves nothing extra in your game folder. Only the text tool without Blender still makes its folder next to the .arc file. If you use that one, or an older version of the add-on, move the folder that ends with "cutscene" out of files/res/Object before you make an ISO, so the ISO doesn't get bigger for nothing. If you put it into your cutscenes folder, the add-on finds it there.
 
 ## How to play a cutscene in another map
 

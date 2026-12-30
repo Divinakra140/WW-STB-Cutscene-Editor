@@ -3,9 +3,9 @@
 bl_info = {
     'name': 'WW-STB-Cutscene-Editor',
     'author': 'Divinakra',
-    'version': (1, 5, 0),
+    'version': (1, 6, 0),
     'blender': (2, 79, 0),
-    'location': '3D View > side panel > Wind Waker (in Blender 2.79: left side, press T)',
+    'location': '3D View > side panel > WW Cutscene (in Blender 2.79: left side, press T)',
     'description': 'Opens the cutscenes of The Wind Waker, so you can move the camera, the actors and their bones, and saves them for the game',
     'category': 'Import-Export',
 }
@@ -15,6 +15,7 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
 import tempfile
 import time
@@ -29,12 +30,14 @@ from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatPrope
 from . import bones as bn
 from . import cutscene_editor as ce
 from . import extras as ex
+from . import folders
 from . import models
 from . import scene as sc
 from .bones import angles
 
 NEW = bpy.app.version >= (2, 80, 0)
 Oops = ce.Oops
+FOLDERS = folders.Folders(' cutscene', 'wind_waker_cutscene.json', 'original', Oops)
 get = struct.unpack_from
 
 # the game has y up, Blender has z up
@@ -173,6 +176,24 @@ def numbered(name):
     return bool(re.match('0x[0-9a-f]+$', name or '', re.I))
 
 
+# the characters whose names in the files are hard to guess
+NAMES = {'p_zelda': 'Zelda', 'Gnd': 'Ganondorf', 'Zl1': 'Tetra', 'Ls1': 'Aryll', 'Ba1': 'Grandma', 'Hi1': 'King of Hyrule', 'Tc': 'Tingle', 'Md1': 'Medli',
+         'Cb1': 'Makar', 'De1': 'Deku Tree', 'Jb1': 'Jabun', 'Ship': 'King of Red Lions'}
+
+
+def object_folder(path):
+    """The folder with the .arc files of a game, or None. You can pick the game itself, or a folder in it."""
+    for p in (path, os.path.join(path, 'Object'), os.path.join(path, 'res', 'Object'), os.path.join(path, 'files', 'res', 'Object')) if path else ():
+        if os.path.isdir(p) and any(n.lower().endswith('.arc') and not n.startswith('.') for n in os.listdir(p)):
+            return p
+
+
+def places_for(home, game):
+    """Where the files of the game are looked for. Your own always come first, and only what is missing comes from the complete game."""
+    more = object_folder(bpy.path.abspath(game) if game else '')
+    return [p for p in (home, more if more and not folders.same(more, home) else None) if p and os.path.isdir(p)]
+
+
 class Open:
     """The files of the scene: its text, its .arc and the models it needs."""
 
@@ -184,12 +205,14 @@ class Open:
             raise Oops('this text is not in a folder that was made from an .arc file. Please open the .arc file')
         self.arc = ce.Arc(ce.read(os.path.join(old, arcs[0])))
         self.name = arcs[0]
+        # the folder in the game this scene comes from
+        self.home = os.path.dirname(FOLDERS.source(self.folder)[0] or self.folder)
         add = os.path.join(self.folder, 'files to add')
         for n in sorted(os.listdir(add)) if os.path.isdir(add) else []:
             if not n.startswith('.') and os.path.isfile(os.path.join(add, n)):
                 self.arc.put(n, ce.read(os.path.join(add, n)))
         self.files = ce.Files(self.arc)
-        self.places = [p for p in (bpy.path.abspath(game) if game else '', os.path.dirname(self.folder)) if p and os.path.isdir(p)]
+        self.places, self.gone = places_for(self.home, game), None
         self.others, self.meshes, self.moves, self.ready = {}, {}, {}, {}
         self.wears, self.wears_text = {}, '{}'      # {actor: {thing: if you see it}}, only what was changed
         self.more, self.new_link = None, {}
@@ -201,7 +224,7 @@ class Open:
         m = re.match(r'# Cutscene: (.*)', self.text)
         self.title = m.group(1).strip() if m else os.path.basename(self.path)
         if self.more is None:
-            self.more = next((m for m in (ce.More(p) for p in self.places) if m.links), None)
+            self.more = next((m for m in (ce.More(self.places),) if m.links), None)
         if self.more:
             objects = [(p.code, p.flag, p.raw_name, p.steps()) for p in self.scene.parts]
             self.more.choose_link(objects, self.files)
@@ -215,11 +238,21 @@ class Open:
         if name not in self.others:
             self.others[name] = None
             for p in self.places:
-                for q in (p, os.path.join(p, 'res', 'Object'), os.path.join(p, 'files', 'res', 'Object')):
-                    f = os.path.join(q, name + '.arc')
-                    if self.others[name] is None and os.path.isfile(f):
-                        self.others[name] = ce.Arc(ce.read(f))
+                f = os.path.join(p, name + '.arc')
+                if self.others[name] is None and os.path.isfile(f):
+                    self.others[name] = ce.Arc(ce.read(f))
         return self.others[name]
+
+    def missing(self):
+        """The characters that can't be shown, because their models are in files that were not found: [(who, file)]"""
+        if self.gone is None:
+            self.gone = []
+            for p in self.scene.actors():
+                if p.name in BODIES and not self.other(BODIES[p.name][0]):
+                    self.gone.append((NAMES.get(p.name, p.name), BODIES[p.name][0] + '.arc'))
+            if any(p.name == 'Link' and any(isinstance(x[2], int) for x in self.plays.get('Link', [])) for p in self.scene.actors()) and not (self.more and self.more.link_name):
+                self.gone += [('Movements of Link', n) for n in ('LkD00.arc', 'LkD01.arc') if not any(os.path.isfile(os.path.join(p, n)) for p in self.places)]
+        return self.gone
 
     @staticmethod
     def file(arc, name):
@@ -336,7 +369,7 @@ BUSY = [False]
 
 def opened(scene):
     """The open scene. It is read again when a .blend file was loaded."""
-    path = bpy.path.abspath(scene.ww_text)
+    path = FOLDERS.now_at(bpy.path.abspath(scene.ww_text))
     if not path:
         return None
     if path not in NOW:
@@ -347,6 +380,32 @@ def opened(scene):
     if o.wears_text != text:
         o.wears, o.wears_text = json.loads(text).get(scene.ww_text, {}), text
     return o
+
+
+def follow():
+    """The first time a scene is saved, its folder moves to the place you picked. This tells it to everything that knows the old one."""
+    for s in bpy.data.scenes:
+        old = s.ww_text
+        new = FOLDERS.now_at(bpy.path.abspath(old)) if old else old
+        if new == bpy.path.abspath(old):
+            continue
+        for b in s.objects:
+            if b.get('ww_scene') == old:
+                b['ww_scene'] = new
+        wears = json.loads(s.get('ww_wears', '{}'))
+        if old in wears:
+            wears[new] = wears.pop(old)
+            s['ww_wears'] = json.dumps(wears, sort_keys=True)
+        NOW.pop(bpy.path.abspath(old), None)
+        s.ww_text = new
+
+
+def settle(context):
+    """Moves the open scene to the folder you picked, if it was never saved before."""
+    o = opened(context.scene)
+    if o and FOLDERS.waits(o.folder):
+        FOLDERS.settle(o.folder)
+        follow()
 
 
 def tagged(scene, kind):
@@ -1223,8 +1282,8 @@ def find_maps(o):
     m = re.match(r'demo(\d+)', o.name, re.I)
     number = int(m.group(1)) if m else None
     looked = False
-    for p in reversed(o.places):
-        for q in (os.path.join(os.path.dirname(os.path.abspath(p)), 'Stage'), os.path.join(p, 'res', 'Stage'), os.path.join(p, 'files', 'res', 'Stage')):
+    for p in o.places:
+        for q in (os.path.join(os.path.dirname(os.path.abspath(p)), 'Stage'),):
             if not os.path.isdir(q):
                 continue
             found = []
@@ -1309,6 +1368,7 @@ class Button:
     def execute(self, context):
         try:
             leave_edit(context)
+            follow()
             r = self.go(context)
         except (Oops, OSError) as e:
             s = str(e)
@@ -1331,6 +1391,56 @@ class Openable(Button):
         return o
 
 
+class Picker(Button):
+    bl_options = {'INTERNAL', 'UNDO'}
+
+    def invoke(self, context, event):
+        home = os.path.expanduser('~')
+        self.directory = os.path.join(FOLDERS.now() or next((p for p in (os.path.join(home, 'Documents'), home) if os.path.isdir(p)), ''), '')
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def go(self, context):
+        FOLDERS.pick(bpy.path.abspath(self.directory))
+        settle(context)
+        if self.then:
+            self.kind, words = save_scene(context, **json.loads(self.then))
+            return words
+        return 'New cutscene files are saved in %s from now on' % FOLDERS.now()
+
+
+
+@props
+class WW_OT_folder(Picker, bpy.types.Operator):
+    """The folder where your cutscene files are saved. Click to pick another one. What you have in the old one stays there, and the add-on still finds it"""
+    bl_idname = 'ww.folder'
+    bl_label = 'Save my cutscene files here'
+    directory = StringProperty(subtype='DIR_PATH')
+    filter_folder = BoolProperty(default=True, options={'HIDDEN'})
+    then = StringProperty(options={'HIDDEN', 'SKIP_SAVE'})      # what you chose in the save window, if it asked for this folder
+
+
+@props
+class WW_OT_backup(Picker, bpy.types.Operator):
+    """The folder for the backup. The new .arc file goes right where the old one is"""
+    bl_idname = 'ww.backup'
+    bl_label = 'Use as backup folder'
+    directory = StringProperty(subtype='DIR_PATH')
+    filter_folder = BoolProperty(default=True, options={'HIDDEN'})
+    then = StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+
+def folder_for(path):
+    """The folder with the text and the files of a scene. As long as it was never saved, it waits with the settings of Blender."""
+    folder, (waits, there) = FOLDERS.place(path), FOLDERS.waiting(path)
+    own = there and any(os.listdir(os.path.join(waits, n)) for n in ('files to add', 'files for Link') if os.path.isdir(os.path.join(waits, n)))
+    if folder:
+        return FOLDERS.settle(waits) if own and not os.path.isdir(folder) else folder
+    if there and not own and FOLDERS.source(waits)[1] != folders.md5(path):
+        shutil.rmtree(waits)        # the .arc file is another one now
+    return waits
+
+
 @props
 class WW_OT_open(Button, bpy.types.Operator):
     """Opens a cutscene and its map: pick a Demo .arc file in files/res/Object of your extracted game, or the text in a folder that was made from one"""
@@ -1348,9 +1458,10 @@ class WW_OT_open(Button, bpy.types.Operator):
     def go(self, context):
         path = os.path.abspath(bpy.path.abspath(self.filepath))
         if path.lower().endswith('.arc'):
-            folder = os.path.splitext(path)[0] + ' cutscene'
+            folder = folder_for(path)
             if not os.path.isdir(folder):
-                folder = ce.open_arc(path)
+                ce.open_arc(path, folder, places_for(os.path.dirname(path), context.scene.ww_game))
+            FOLDERS.note(path, folder)
             path = folder
         if os.path.isdir(path):
             t = sorted(n for n in os.listdir(path) if n.lower().endswith('.txt') and not n.startswith('.'))
@@ -1366,7 +1477,97 @@ class WW_OT_open(Button, bpy.types.Operator):
         words, found = own_map(context, o, self.with_map)
         go_to(context)
         self.kind = 'INFO' if found else 'WARNING'
+        if FOLDERS.lost() and FOLDERS.waits(o.folder):
+            self.kind = 'WARNING'
+            words += '. The folder with your saved cutscenes isn\'t there right now, so this is the one from the .arc file: %s' % FOLDERS.lost()
+        if o.missing():
+            self.kind = 'WARNING'
+            words += '. Missing: %s' % ', '.join('%s (%s)' % x for x in o.missing())
+            folders.afterwards(bpy.ops.ww.missing)
         return 'Opened %s, %.1f seconds. %s' % (o.title, o.scene.length / sc.FPS, words)
+
+
+@props
+class WW_OT_missing(Openable, bpy.types.Operator):
+    """Tells why some characters are only a simple figure, and lets you pick a complete game that has them"""
+    bl_idname = 'ww.missing'
+    bl_label = 'Some characters are missing'
+    bl_options = {'INTERNAL'}
+
+    def invoke(self, context, event):
+        more = {'title': self.bl_label, 'confirm_text': 'Pick a complete game'} if bpy.app.version >= (4, 2, 0) else {}
+        return context.window_manager.invoke_props_dialog(self, width=wide(context, 480), **more)
+
+    def check(self, context):
+        return True         # Blender 2.79 only shows what changed in the window if this says so
+
+    def draw(self, context):
+        o, game = self.now(context), context.scene.ww_game
+        gone = o.missing()
+        c = self.layout.column(align=True)
+        c.label(text='These models were not found next to %s:' % o.name)
+        for who, file in gone[:10]:
+            c.label(text='%s: %s' % (who, file), icon='ERROR')
+        if len(gone) > 10:
+            c.label(text='and %d more' % (len(gone) - 10))
+        c.separator()
+        c.label(text='This is normal and expected for this .arc. Nothing is wrong with it.')
+        c.label(text='This is because not every model is packed inside a standalone .arc,')
+        c.label(text='some are referenced from other arcs. Until they are found, you see')
+        c.label(text='a simple figure instead.')
+        c.separator()
+        if game and not object_folder(bpy.path.abspath(game)):
+            c.label(text='The complete game you picked before isn\'t there right now:')
+            folders.show_path(c, game)
+        elif game:
+            c.label(text='They are not in the game you picked either:')
+            folders.show_path(c, game)
+        c.label(text='Pick a complete extracted game, for example the original one.')
+        c.label(text='Your own files always come first. Only what is missing comes from there,')
+        c.label(text='and nothing in it gets changed. You only have to do this once.')
+        if bpy.app.version < (4, 2, 0):
+            c.separator()
+            c.label(text='Press OK to pick the folder of the game.', icon='FILE_FOLDER')
+
+    def go(self, context):
+        folders.afterwards(bpy.ops.ww.game)
+
+
+@props
+class WW_OT_game(Button, bpy.types.Operator):
+    """Picks a complete extracted game. The characters that are missing in your own folder come from there"""
+    bl_idname = 'ww.game'
+    bl_label = 'Use this game'
+    bl_options = {'INTERNAL'}
+    directory = StringProperty(subtype='DIR_PATH')
+    filter_folder = BoolProperty(default=True, options={'HIDDEN'})
+
+    def invoke(self, context, event):
+        o, game = opened(context.scene), context.scene.ww_game
+        start = game if game and os.path.isdir(game) else o.home if o else os.path.expanduser('~')
+        m = re.match(r'(.*)[\\/][^\\/]+[\\/]files[\\/]res[\\/]Object[\\/]?$', start, re.I)      # where the folder of your own game is
+        self.directory = os.path.join(m.group(1) if m else start, '')
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def go(self, context):
+        path, s = os.path.abspath(bpy.path.abspath(self.directory)), context.scene
+        if not object_folder(path):
+            raise Oops('there is no game in this folder. Pick the folder that has "files" and "sys" in it: %s' % path)
+        s.ww_game = path
+        if not opened(s):
+            return
+        # everything you moved stays, only the files are read again
+        path = FOLDERS.now_at(bpy.path.abspath(s.ww_text))
+        o = NOW[path] = Open(path, s.ww_game)
+        words = ''
+        if not s.ww_map and not tagged(s, 'map'):
+            words = '. ' + own_map(context, o, True)[0]
+        show(s, s.frame_current)
+        if o.missing():
+            self.kind = 'WARNING'
+            return 'Still missing in this game: %s%s' % (', '.join('%s (%s)' % x for x in o.missing()), words)
+        return 'All characters are there now' + words
 
 
 class WW_OT_again(Openable, bpy.types.Operator):
@@ -1389,13 +1590,13 @@ def in_game(path):
 
 
 def files_to_replace(o):
-    """The .arc files "Save for the game" would write over: {name: path, or None if it can't be found}"""
+    """The .arc files "Save for the game" would write: {name: path, or None if it can't be found}. Only next to the file you opened,
+    never in the complete game. A file for Link that isn't there yet is made there."""
     names = [o.name]
     if ce.link_files(o.folder):
         old = os.path.join(o.folder, 'original', 'Link')
         names += [n for n in (os.listdir(old) if os.path.isdir(old) else []) if re.match(r'^LkD0\d\.arc$', n)][:1]
-    places = [os.path.dirname(o.folder)] + [os.path.join(p, *q) for p in o.places for q in ((), ('res', 'Object'), ('files', 'res', 'Object'))]
-    return {n: next((os.path.join(p, n) for p in places if os.path.isfile(os.path.join(p, n))), None) for n in names}
+    return {n: os.path.join(o.home, n) if n != o.name or os.path.isfile(os.path.join(o.home, n)) else None for n in names}
 
 
 def keep_old(scene, folder, path):
@@ -1430,6 +1631,123 @@ def wide(context, n):
     return int(n * getattr(y, 'pixel_size', 1) * y.dpi / 72 * 1.1)
 
 
+def needs_folder(o, where, backup):
+    """If you have to pick a folder first. To replace a file without a backup, you don't."""
+    return FOLDERS.waits(o.folder) and not FOLDERS.now() and (where == 'copy' or backup)
+
+
+def save_scene(context, where, backup):
+    """Writes the text and the .arc file. where: copy or game. Gives (INFO or WARNING, what to tell)."""
+    if FOLDERS.now():
+        settle(context)
+    o, scene = opened(context.scene), context.scene
+    if not o:
+        raise Oops('the text of the scene is gone. Please open it again')
+    changed = write_scene(context, o)
+    many = 'Moved: %s' % ((', '.join(changed[:6]) + (' and %d more' % (len(changed) - 6) if len(changed) > 6 else '')) or 'nothing')
+    if where == 'copy':
+        out = ce.save_arc(o.folder)
+        return 'INFO', 'Saved. Your game is not changed yet. Copy the new %s into it, from %s. %s' % (o.name, os.path.dirname(out), many)
+    made = ce.save_arc(o.folder, files_to_replace(o), (lambda p: keep_old(scene, o.folder, p)) if backup else None)
+    wrote = json.loads(scene.get('ww_wrote', '{}'))
+    wrote.update({p: hashlib.md5(b).hexdigest() for p, b in made})
+    scene['ww_wrote'] = json.dumps(wrote)
+    source = FOLDERS.source(o.folder)[0]
+    if source and os.path.isfile(source):
+        FOLDERS.note(source, o.folder)
+    good = all(in_game(p) for p, _ in made)
+    return 'INFO' if good else 'WARNING', 'Saved in %s. %s%s' % (
+        ' and '.join(p for p, _ in made), many, '' if good else '. This file is not inside of an extracted game, so copy it into yours')
+
+
+NOTHING = 'Nothing was saved. The .arc file is the way it was'
+
+
+@props
+class WW_OT_now(Openable, bpy.types.Operator):
+    """Goes on with what you chose above"""
+    bl_idname = 'ww.now'
+    bl_label = 'Save for the game'
+    bl_options = {'INTERNAL'}
+    then = StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def go(self, context):
+        then = json.loads(self.then)
+        need = needs_folder(self.now(context), **then)
+        if need:
+            op = bpy.ops.ww.backup if then['where'] == 'game' else bpy.ops.ww.folder
+        else:
+            op = bpy.ops.ww.sure if then['where'] == 'game' and not then['backup'] else bpy.ops.ww.write
+        folders.close_window(context, op, then=self.then)
+
+
+class WW_OT_wait(folders.Wait, bpy.types.Operator):
+    """Keeps the window open until you choose something"""
+    bl_idname = 'ww.wait'
+
+
+@props
+class WW_OT_sure(Openable, bpy.types.Operator):
+    """Asks one more time before the file is replaced without a backup"""
+    bl_idname = 'ww.sure'
+    bl_label = 'Are you sure?'
+    bl_options = {'INTERNAL'}
+    place = FloatProperty(min=0, max=1, get=folders.look, options={'HIDDEN', 'SKIP_SAVE'})
+    then = StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        return folders.open_window(self, context, wide(context, 440), bpy.ops.ww.wait, must=True)
+
+    def cancel(self, context):
+        folders.went_away(bpy.ops.ww.nothing)
+
+    def draw(self, context):
+        folders.draw_sure(self.layout, self, 'ww.answer', self.then)
+
+    def go(self, context):
+        pass
+
+
+@props
+class WW_OT_answer(Openable, bpy.types.Operator):
+    """Replaces the file without a backup, or leaves everything the way it is"""
+    bl_idname = 'ww.answer'
+    bl_label = 'Are you sure?'
+    bl_options = {'INTERNAL'}
+    yes = BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    then = StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def go(self, context):
+        if self.yes:
+            folders.close_window(context, bpy.ops.ww.write, then=self.then)
+            return
+        folders.close_window(context)
+        return NOTHING
+
+
+class WW_OT_nothing(Button, bpy.types.Operator):
+    """Says that nothing was saved"""
+    bl_idname = 'ww.nothing'
+    bl_label = 'Nothing was saved'
+    bl_options = {'INTERNAL'}
+
+    def go(self, context):
+        return NOTHING
+
+
+@props
+class WW_OT_write(Openable, bpy.types.Operator):
+    """Saves what you chose in the window"""
+    bl_idname = 'ww.write'
+    bl_label = 'Save for the game'
+    bl_options = {'INTERNAL', 'UNDO'}
+    then = StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    def go(self, context):
+        self.kind, words = save_scene(context, **json.loads(self.then))
+        return words
+
+
 @props
 class WW_OT_save(Openable, bpy.types.Operator):
     """Writes everything you moved into the text and saves the scene for the game. You choose if you want a separate .arc file, or if the one you opened gets replaced"""
@@ -1438,68 +1756,93 @@ class WW_OT_save(Openable, bpy.types.Operator):
     where = EnumProperty(name='Save', items=[
         ('copy', 'Make a separate .arc file', 'The file you opened stays the way it is. You copy the new one into your game yourself'),
         ('game', 'Replace the .arc file I opened', 'Writes over the file you opened, so there is no second one')])
+    place = FloatProperty(min=0, max=1, get=folders.look, options={'HIDDEN', 'SKIP_SAVE'})
     backup = BoolProperty(name='Keep a backup of the old file (a good idea)', default=True, description='Puts a copy of the old file into the folder of the scene first')
-    sure = BoolProperty(name='Yes, I\'m sure', default=False, options={'SKIP_SAVE'})
 
     def invoke(self, context, event):
-        self.sure, self.backup = False, True
+        self.backup = True
         try:
             self.now(context)
+            if FOLDERS.now():
+                settle(context)
         except (Oops, OSError) as e:
             self.report({'ERROR'}, str(e)[:1].upper() + str(e)[1:] + '.')
             return {'CANCELLED'}
-        return context.window_manager.invoke_props_dialog(self, width=wide(context, 440))
+        return folders.open_window(self, context, wide(context, 440), bpy.ops.ww.wait)
+
+    def cancel(self, context):
+        folders.went_away(bpy.ops.ww.nothing)
+
+    def check(self, context):
+        return True         # Blender 2.79 only shows what changed in the window if this says so
 
     def draw(self, context):
+        self.draw_choice(context)
+        folders.draw_place(self.layout, self)
+
+    def draw_choice(self, context):
         l, o = self.layout, self.now(context)
-        folder = os.path.basename(o.folder)
+        l.label(text='Save for the game')
         l.column(align=True).prop(self, 'where', expand=True)
         b = l.box().column()
+        then = {'where': self.where, 'backup': self.backup}
+        ask, lost = needs_folder(o, self.where, self.backup), FOLDERS.lost()
+        if ask and lost:
+            b.label(text='The folder you picked before isn\'t there right now:', icon='ERROR')
+            folders.show_path(b, lost)
+        if self.where == 'copy' and ask:
+            b.label(text='Next, you choose a folder for your cutscene files.', icon='FILE_FOLDER')
+            b.label(text='The new %s goes in there, together with the text of the cutscene,' % o.name)
+            b.label(text='a copy of the original .arc file, and your own models and movements.')
+            b.label(text='You only choose it once, and you can change it later in the panel.')
+            b.label(text='Your game doesn\'t change until you copy the new file into it yourself.')
+            folders.main_button(l, 'ww.now', 'Choose where to save the new .arc', then)
+            return
         if self.where == 'copy':
-            b.label(text='The new %s goes into the folder "%s", in "new".' % (o.name, folder), icon='FILE_FOLDER')
+            b.label(text='The new %s goes into the folder "new" in' % o.name, icon='FILE_FOLDER')
+            folders.show_path(b, o.folder)
             b.label(text='Your game doesn\'t change until you copy it into the game yourself.')
+            folders.main_button(l, 'ww.now', 'Make the new .arc', then)
             return
         files = files_to_replace(o)
         for n, p in files.items():
             if p is None:
                 b.label(text='%s was not found, so it can\'t be replaced.' % n, icon='ERROR')
         if None in files.values():
-            b.label(text='Choose a separate .arc file, or set "Game" to your extracted game.')
+            b.label(text='Choose a separate .arc file, or open the Demo .arc file in your game again.')
             return
-        b.label(text='Are you sure? %s will never be the same again.' % ' and '.join(files), icon='ERROR')
+        new = [n for n, p in files.items() if not os.path.isfile(p)]
+        b.label(text='This writes over %s.' % ' and '.join(n for n in files if n not in new), icon='ERROR')
+        for n in new:
+            b.label(text='%s isn\'t in your folder yet, so it is added there.' % n, icon='FILE_TICK')
         b.label(text='You can\'t undo this in Blender. %s in' % ('The files are' if len(files) > 1 else 'The file is'))
         for p in sorted({os.path.dirname(p) for p in files.values()}):
-            b.label(text=p)
+            folders.show_path(b, p)
         if not all(in_game(p) for p in files.values()):
             b.label(text='That is not inside of an extracted game, so you still have to copy it there.', icon='QUESTION')
-        b.prop(self, 'backup')
-        if self.backup:
-            b.label(text='The old file is kept in the folder "%s".' % folder)
-        else:
+        folders.draw_backup(b, self)
+        if ask:
+            b.label(text='Next, you choose a folder for the backup and the text of the cutscene.', icon='FILE_FOLDER')
+            b.label(text='The .arc itself stays where it is. You only choose this folder once.')
+        elif not FOLDERS.waits(o.folder):
+            b.label(text='Your text%s go%s into' % ((' and the backup', '') if self.backup else ('', 'es')), icon='FILE_FOLDER')
+            folders.show_path(b, o.folder)
+        if not self.backup:
             b.label(text='Without a backup, what is in the file now is gone.', icon='ERROR')
-        l.prop(self, 'sure')
+        folders.main_button(l, 'ww.now', 'Permanently replace .arc' if not self.backup else
+                            'Choose a backup .arc location' if ask else 'Back up and replace .arc', then)
 
     def go(self, context):
-        o, scene = self.now(context), context.scene
+        o = self.now(context)
         game = self.where == 'game'
         files = files_to_replace(o) if game else {}
         for n, p in files.items():
             if p is None:
-                raise Oops('nothing was saved. %s was not found, so it can\'t be replaced. Choose a separate .arc file, or set "Game" to your extracted game' % n)
-        if game and not self.sure:
-            raise Oops('nothing was saved. To replace the file, tick "Yes, I\'m sure", or choose a separate .arc file')
-        changed = write_scene(context, o)
-        many = 'Moved: %s' % ((', '.join(changed[:6]) + (' and %d more' % (len(changed) - 6) if len(changed) > 6 else '')) or 'nothing')
-        if not game:
-            out = ce.save_arc(o.folder)
-            return 'Saved. Your game is not changed yet. Copy the new %s into it, from %s. %s' % (o.name, os.path.dirname(out), many)
-        made = ce.save_arc(o.folder, files, (lambda p: keep_old(scene, o.folder, p)) if self.backup else None)
-        wrote = json.loads(scene.get('ww_wrote', '{}'))
-        wrote.update({p: hashlib.md5(b).hexdigest() for p, b in made})
-        scene['ww_wrote'] = json.dumps(wrote)
-        self.kind = 'INFO' if all(in_game(p) for p, _ in made) else 'WARNING'
-        return 'Saved in %s. %s%s' % (' and '.join(p for p, _ in made), many, '' if self.kind == 'INFO' else
-                                      '. This file is not inside of an extracted game, so copy it into yours')
+                raise Oops('nothing was saved. %s was not found, so it can\'t be replaced. Choose a separate .arc file, or open the Demo .arc file in your game again' % n)
+        if needs_folder(o, self.where, self.backup):
+            raise Oops('nothing was saved. Please pick a folder for your cutscene files first')
+        self.kind, words = save_scene(context, self.where, self.backup)
+        return words
 
 
 @props
@@ -1673,6 +2016,9 @@ class WW_OT_bones(Openable, bpy.types.Operator):
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self)
 
+    def check(self, context):
+        return True         # Blender 2.79 only shows what changed in the window if this says so
+
     def draw(self, context):
         self.layout.prop(self, 'start')
         if self.start == 'other':
@@ -1763,7 +2109,7 @@ class WW_OT_bck(Openable, bpy.types.Operator):
         own = os.path.join(o.folder, 'files to add', file)
         number = next((i for i, n in o.more.mine.items() if n.lower() == file.lower()), None) if name == 'Link' and o.more else None
         if name == 'Link' and not (o.more and o.more.link_name and o.other(o.more.link_name[:-4])):
-            raise Oops('LkD00.arc and LkD01.arc were not found. Set "Game" to files/res/Object of your game and open the scene again')
+            raise Oops('LkD00.arc and LkD01.arc were not found. Set "Game" to a complete extracted game')
         if number is not None and number not in o.new_link or name != 'Link' and not os.path.exists(own) and o.file(o.arc, file) is not None:
             raise Oops('the game has a movement with the name %s already. Please take another name' % file)
         skeleton = bn.Skeleton(parts[0].model)
@@ -1778,8 +2124,7 @@ class WW_OT_bck(Openable, bpy.types.Operator):
             safe = os.path.join(o.folder, 'original', 'Link')
             if not os.path.isdir(safe):
                 os.makedirs(safe)
-                ce.write(os.path.join(safe, o.more.link_name), next(ce.read(f) for p in o.places for f in
-                         (os.path.join(p, o.more.link_name), os.path.join(p, 'res', 'Object', o.more.link_name), os.path.join(p, 'files', 'res', 'Object', o.more.link_name)) if os.path.isfile(f)))
+                ce.write(os.path.join(safe, o.more.link_name), next(ce.read(f) for f in (os.path.join(p, o.more.link_name) for p in o.places) if os.path.isfile(f)))
             if number is None:
                 arc = ce.Arc(ce.read(os.path.join(safe, o.more.link_name)))
                 number = max([f['id'] for f in arc.real()] + [arc.next_id - 1] + list(o.new_link)) + 1
@@ -1790,7 +2135,7 @@ class WW_OT_bck(Openable, bpy.types.Operator):
         arm['ww_title'], arm['ww_play'] = title, self.play
         # the files are read again, so the text knows the new one
         fresh = Open(o.path, scene.ww_game)
-        NOW[bpy.path.abspath(scene.ww_text)] = fresh
+        NOW[o.path] = fresh
         start_movement(context, fresh, name, first, str(number) if name == 'Link' else file, self.play, 1)
         show(scene, scene.frame_current)
         return 'Saved %s, %.2f seconds, %d KB. "Save for the game" puts it into the .arc' % (file, (last - first) / sc.FPS, len(data) // 1024 + 1)
@@ -1865,22 +2210,35 @@ def chosen(context):
         return obj['ww_name']
 
 
+def missing_now(scene):
+    """How many characters of the open scene can't be shown."""
+    try:
+        o = opened(scene)
+        return len(o.missing()) if o else 0
+    except (Oops, OSError):
+        return 0
+
+
 class WW_PT_panel(bpy.types.Panel):
     bl_label = 'Cutscene editor'
     bl_idname = 'WW_PT_panel'
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI' if NEW else 'TOOLS'
-    bl_category = 'Wind Waker'
+    bl_category = 'WW Cutscene'
 
     def draw(self, context):
         s, l = context.scene, self.layout
-        l.operator('ww.open', icon='FILE_FOLDER' if NEW else 'FILESEL')
+        c = l.column(align=True)
+        c.operator('ww.open', icon='FILE_FOLDER' if NEW else 'FILESEL')
         l.prop(s, 'ww_game')
         if not s.ww_text:
             return
         c = l.column(align=True)
         c.label(text=os.path.basename(os.path.dirname(s.ww_text)))
         c.label(text='%.2f of %.2f seconds' % (s.frame_current / 30., s.frame_end / 30.))
+        gone = missing_now(s)
+        if gone:
+            c.operator('ww.missing', text='%d missing: why?' % gone, icon='ERROR')
         c = l.column(align=True)
         c.label(text='Map: ' + (s.ww_map or 'not found'))
         if s.ww_others:
@@ -1908,6 +2266,10 @@ class WW_PT_panel(bpy.types.Panel):
             for k, _, _, seen in things if s.ww_things else ():
                 c.operator('ww.wear', text=k, icon='HIDE_OFF' if seen and NEW else 'HIDE_ON' if NEW else 'RESTRICT_VIEW_OFF' if seen else 'RESTRICT_VIEW_ON').what = k
         l.operator('ww.again', icon='FILE_REFRESH')
+        if FOLDERS.picked():
+            c = l.column(align=True)
+            c.label(text='Saved in:')
+            c.operator('ww.folder', text=FOLDERS.title(), icon='FILE_FOLDER')
         r = l.row()
         r.scale_y = 1.6
         r.operator('ww.save', icon='FILE_TICK')
@@ -1932,18 +2294,23 @@ def on_load(*_):
     NOW.clear()
 
 
-CLASSES = [WW_OT_open, WW_OT_again, WW_OT_save, WW_OT_map, WW_OT_actor, WW_OT_move, WW_OT_bones, WW_OT_bck, WW_OT_wear, WW_OT_wide, WW_OT_look, WW_PT_panel]
+PROMPT = folders.prompts({'WW_OT_backup': 'Choosing backup folder', 'WW_OT_folder': 'Choosing the folder for your cutscene files', 'WW_OT_game': 'Choosing a complete game'})
+CLASSES = [WW_OT_folder, WW_OT_open, WW_OT_missing, WW_OT_game, WW_OT_backup, WW_OT_now, WW_OT_wait, WW_OT_sure, WW_OT_answer, WW_OT_nothing, WW_OT_write, WW_OT_again, WW_OT_save, WW_OT_map, WW_OT_actor, WW_OT_move, WW_OT_bones, WW_OT_bck, WW_OT_wear, WW_OT_wide, WW_OT_look, WW_PT_panel]
 
 
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    for t in folders.file_window_tops():
+        t.prepend(PROMPT)
     s = bpy.types.Scene
     s.ww_text = StringProperty(options={'HIDDEN'})
     s.ww_base = StringProperty(options={'HIDDEN'})
     s.ww_length = StringProperty(options={'HIDDEN'})
-    s.ww_game = StringProperty(name='Game', subtype='DIR_PATH', description='The folder files/res/Object of your extracted game. '
-                               'Only needed when the cutscene is somewhere else, so Link, the others and the map can be shown')
+    s.ww_game = StringProperty(name='Game', subtype='DIR_PATH', description='A complete extracted game. Your own files always come first, and only the characters '
+                               'and maps that are missing there come from this one. It is the same for all your cutscenes',
+                               get=lambda self: FOLDERS.remembered()['game'],
+                               set=lambda self, path: FOLDERS.remember(game=os.path.abspath(bpy.path.abspath(path)) if path else ''))
     s.ww_map = StringProperty(options={'HIDDEN'})
     s.ww_others = StringProperty(options={'HIDDEN'})
     s.ww_things = BoolProperty(name='What it wears and holds', default=True, description='Opens or closes this list')
@@ -1952,6 +2319,8 @@ def register():
 
 
 def unregister():
+    for t in folders.file_window_tops():
+        t.remove(PROMPT)
     frames().remove(on_frame)
     bpy.app.handlers.load_post.remove(on_load)
     for n in ('ww_text', 'ww_base', 'ww_length', 'ww_game', 'ww_map', 'ww_others', 'ww_things'):
