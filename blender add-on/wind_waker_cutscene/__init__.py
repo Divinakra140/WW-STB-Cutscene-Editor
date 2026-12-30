@@ -458,9 +458,9 @@ def show(scene, step):
         f = round(o.scene.frame(state, step, move.length), 3) if move else 0
         color, cf = o.color_now(obj['ww_name'], state, step)
         now = repr((o.round, name, state[2], f, there))
-        look_now = pt.SESSION + repr((o.round, name, color and id(color), color and min(max(cf, 0), color.length)))
-        if obj.data.get('ww_color') != look_now:
-            obj.data['ww_color'] = look_now
+        look_now = repr((o.round, name, color and id(color), color and min(max(cf, 0), color.length)))
+        if pt.LAST.get('mesh ' + obj.data.name) != look_now:
+            pt.LAST['mesh ' + obj.data.name] = look_now
             pt.paint(obj.data, parts[0].model, 0, color, cf)
         if obj.data.get('ww_shown') == now:
             continue
@@ -2323,6 +2323,7 @@ def frames():
 
 @persistent
 def on_load(*_):
+    pt.LAST.clear()
     NOW.clear()
 
 

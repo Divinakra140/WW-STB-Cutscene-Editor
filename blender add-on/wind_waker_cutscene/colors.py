@@ -1,8 +1,10 @@
 # WW-STB-Cutscene-Editor, copyright (C) 2026 Divinakra
 # Free software under the GNU General Public License, version 3. See the file LICENSE.
-"""Reads the color movements (.brk) of the game, and mixes the picture of a material the way the game does it.
+"""Reads and writes the color movements (.brk) of the game, and mixes the picture of a material the way the game does it.
 Knows nothing about Blender."""
+import collections
 import re
+import struct
 
 import numpy as np
 
@@ -24,7 +26,7 @@ class Colors:
         d = b[0x20:]
         self.loop, _, self.length = get('>BBH', d, 8)
         counts, at = get('>2H', d, 12), get('>14I', d, 0x20)
-        self.tracks = {}        # {(material, 'color' or 'constant', number): the four lines of red, green, blue, alpha}
+        self.tracks = collections.OrderedDict()     # {(material, 'color' or 'constant', number): the four lines of red, green, blue, alpha}
         for kind in (0, 1):
             if not counts[kind]:
                 continue
@@ -41,6 +43,13 @@ class Colors:
                         v = [get('>%dh' % size, d, o + 2 * size * k) for k in range(n)]
                         lines.append([(x[0], x[1], x[2], x[-1]) for x in v])
                 self.tracks[names[i], ('color', 'constant')[kind], d[e + 24]] = lines
+
+    @classmethod
+    def empty(cls, length, loop):
+        """A color movement without any colors."""
+        m = cls.__new__(cls)
+        m.length, m.loop, m.tracks = length, loop, collections.OrderedDict()
+        return m
 
     @staticmethod
     def value(keys, f):
@@ -62,9 +71,113 @@ class Colors:
         f, out = min(max(f, 0), self.length), {}
         for (name, kind, number), lines in self.tracks.items():
             v = [int(round(self.value(k, f))) for k in lines]
-            low, high = (0, 255) if kind == 'constant' else (-1024, 1023)
+            low, high = used_by(kind)
             out.setdefault(name, {})[kind, number] = tuple(min(max(x, low), high) for x in v)
         return out
+
+
+def used_by(kind):
+    """The lowest and highest number the game takes for this kind of color."""
+    return (0, 255) if kind == 'constant' else (-1024, 1023)
+
+
+def fit(v, kind, limit=1):
+    """A few keys [(frame, number, slope before, slope after)] for the numbers of every frame. The file only has whole numbers, also for the slopes."""
+    v = [int(x) for x in v]
+    out = [[0, v[0], 0, 0]]
+    todo = [(0, len(v) - 1)] if len(v) > 1 else []
+    while todo:
+        s, e = todo.pop()
+        size = e - s
+        x = np.arange(size + 1) / size
+        w = (3 - 2 * x) * x * x
+        base = (1 - w) * v[s] + w * v[e]
+        up, down = (x - 1) ** 2 * x * size, (x - 1) * x * x * size
+        want = np.array(v[s:e + 1], float)
+        best = None
+        if size == 1:
+            best = 0, 0, 0
+        else:
+            m = np.stack([up, down], 1)
+            a, b = np.linalg.lstsq(m, want - base, rcond=-1)[0]
+            for i in range(int(np.floor(a)) - 1, int(np.floor(a)) + 3):
+                for j in range(int(np.floor(b)) - 1, int(np.floor(b)) + 3):
+                    off = float(np.abs(base + i * up + j * down - want).max())
+                    if max(abs(i), abs(j)) < 32767 and (best is None or (off, abs(i) + abs(j)) < best[:2]):
+                        best = off, abs(i) + abs(j), (i, j)
+            if best is None or best[0] > limit:
+                half = s + max(1, min(size - 1, int(np.abs(base + a * up + b * down - want).argmax())))
+                half = half if s + size // 8 < half < e - size // 8 else s + size // 2
+                todo += [(half, e), (s, half)]
+                continue
+        i, j = best[2] or (0, 0)
+        out[-1][3] = i
+        out.append([e, v[e], j, 0])
+    out[0][2], out[-1][3] = out[0][3], out[-1][2]
+    # a line that stays the same needs only one key
+    return [(0, v[0], 0, 0)] if min(v) == max(v) else [tuple(x) for x in out]
+
+
+def names_table(names):
+    """The list of names, the way the game writes it."""
+    head, text = struct.pack('>2H', len(names), 0xffff), b''
+    for n in names:
+        b, h = n.encode('latin1'), 0
+        for x in b:
+            h = h * 3 + x & 0xffff
+        head += struct.pack('>2H', h, 4 + 4 * len(names) + len(text))
+        text += b + b'\0'
+    return head + text
+
+
+def pack(tracks, length, loop):
+    """A .brk file. tracks: like in Colors"""
+    fill = b'This is padding data to alignment.....'
+
+    def even(b, n):
+        return b + fill[:-len(b) % n]
+    body, at, counts, sizes = bytes(0x60), [0] * 14, [0, 0], [[0] * 4, [0] * 4]
+    blocks = {}
+    for kind, word in enumerate(('color', 'constant')):
+        rows = [(n, i, lines) for (n, k, i), lines in tracks.items() if k == word]
+        counts[kind] = len(rows)
+        data, table = [[], [], [], []], b''
+        for _, i, lines in rows:
+            for c, keys in enumerate(lines):
+                # every key has two slopes, like in the files of the game
+                v = [keys[0][1]] if len(keys) == 1 else [int(round(x)) for k in keys for x in k]
+                # numbers that are there already are used again
+                here = data[c]
+                first = next((o for o in range(len(here) - len(v) + 1) if here[o:o + len(v)] == v), None)
+                if first is None:
+                    first = len(here)
+                    here += v
+                if len(here) > 0xffff or len(keys) > 0xffff:
+                    raise ValueError('too many keys')
+                table += struct.pack('>3H', len(keys), first, 1)
+            table += struct.pack('>B3s', i, b'\xff' * 3)
+        blocks[kind] = table, [r[0] for r in rows], data
+        sizes[kind] = [len(x) for x in data]
+
+    def add(place, b, n=4):
+        nonlocal body
+        at[place] = len(body)
+        body = even(body + b, n)
+    body = even(body[:0x58], 32)
+    there = [kind for kind in (0, 1) if counts[kind]]
+    for kind in there:
+        add(kind, blocks[kind][0])
+    for kind in there:
+        for c in range(4):
+            add(6 + 4 * kind + c, struct.pack('>%dh' % sizes[kind][c], *blocks[kind][2][c]))
+    for kind in there:
+        add(2 + kind, struct.pack('>%dH' % counts[kind], *range(counts[kind])))
+    for kind in (0, 1):         # the game also writes an empty list
+        add(4 + kind, names_table(blocks[kind][1]))
+    body = even(body, 32)
+    head = struct.pack('>4sIBBH', b'TRK1', len(body), loop, 0xff, length) + struct.pack('>10H', *(counts + sizes[0] + sizes[1])) + struct.pack('>14I', *at)
+    body = head + body[len(head):]
+    return struct.pack('>4s4sII', b'J3D1', b'brk1', 32 + len(body), 1) + b'SVR1' + b'\xff' * 12 + body
 
 
 class Mixer:
@@ -110,8 +223,37 @@ class Mixer:
         self.use = [get('>H', m, at[15] + 2 * x)[0] if x != none else None for x in numbers(0x84, 8)]
         mix = at[25] + 4 * numbers(0x148, 1)[0]
         test = at[24] + 8 * numbers(0x146, 1)[0]
-        self.clear = m[e] == 4 or m[mix] == 1
-        self.test, self.mode = tuple(m[test:test + 5]), m[e]
+        # how it goes onto what is behind it: (what counts for itself, what counts for the rest), or None if it just covers it
+        self.blend = tuple(m[mix + 1:mix + 3]) if m[mix] == 1 else None
+        self.clear = self.blend not in (None, (1, 0))
+        # which pixels are drawn at all: (how to compare, number, and, or ..., how to compare, number)
+        self.test = tuple(m[test:test + 5])
+
+    def used(self):
+        """The colors that this material really looks at: {(kind, number): [red, green and blue, alpha]}"""
+        out, new = collections.OrderedDict(), [[False, False] for _ in range(4)]
+
+        def see(kind, number, alpha):
+            if kind == 'color':
+                if new[number][alpha]:
+                    return              # this was made by a step before
+                number = (number + 3) % 4
+            out.setdefault((kind, number), [False, False])[alpha] = True
+        for step in self.steps:
+            s = step['stage']
+            for n in s[1:5]:
+                if n < 8:
+                    see('color', n // 2, n % 2)
+                elif n == 14 and step['k'][0] >= 12:
+                    k = step['k'][0]
+                    see('constant', k - 12 if k < 16 else (k - 16) % 4, int(k >= 28))
+            for n in s[10:14]:
+                if n < 4:
+                    see('color', n, 1)
+                elif n == 6 and step['k'][1] >= 16:
+                    see('constant', (step['k'][1] - 16) % 4, int(step['k'][1] >= 28))
+            new[s[9]][0] = new[s[18]][1] = True
+        return collections.OrderedDict((k, out[k]) for k in sorted(out) if k != ('color', 3))
 
     def infos(self):
         n = get('>H', self.model.tex, 8)[0]
@@ -197,10 +339,23 @@ class Mixer:
             new[..., 3] = alpha
             reg[s[18]] = new
         out = np.clip(np.floor(reg[0] + .5), 0, 255).astype(np.uint8)
-        if self.mode == 1:
-            out[..., 3] = 255
-        elif self.mode == 2:
-            kind, ref = self.test[0], self.test[1]
-            if kind in (4, 6):
-                out[..., 3] = np.where(out[..., 3] > ref if kind == 4 else out[..., 3] >= ref, 255, 0)
+        a = out[..., 3].astype(int)
+
+        def passes(kind, ref):
+            return [a < -1, a < ref, a == ref, a <= ref, a > ref, a != ref, a >= ref, a > -1][kind & 7]
+        first, one, how, second, two = self.test
+        x, y = passes(first, one), passes(second, two)
+        drawn = [x & y, x | y, x ^ y, ~(x ^ y)][how & 3]
+        if not self.clear:
+            a = np.full_like(a, 255)
+        elif self.blend[0] == 5:
+            a = 255 - a             # the other way around: a high alpha is invisible
+        elif self.blend[0] != 4:
+            a = np.full_like(a, 255)
+        if self.clear and self.blend[1] == 1:
+            # it only makes things brighter, like a light, so black is invisible
+            top = out[..., :3].max(-1).astype(int)
+            out[..., :3] = np.clip(out[..., :3].astype(int) * 255 // np.maximum(top, 1)[..., None], 0, 255)
+            a = a * top // 255
+        out[..., 3] = np.where(drawn, a, 0)
         return out

@@ -2,7 +2,6 @@
 # Free software under the GNU General Public License, version 3. See the file LICENSE.
 """Shows the color movements (.brk) in Blender: the picture of a material changes while the scene plays."""
 import json
-import time
 
 import bpy
 import numpy as np
@@ -11,8 +10,8 @@ from . import colors
 
 NEW = bpy.app.version >= (2, 80)
 MIXERS = {}
-# pictures from an older session are painted again
-SESSION = str(time.time())
+# what was painted the last time. Not kept in the .blend, because undo brings back everything there but not the pictures
+LAST = {}
 SOLID = 'ww solid'
 # how strong a color has to be for its dot, in blocks of 4 by 4
 DOTS = (np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) * 16 + 8)
@@ -120,8 +119,8 @@ def paint(mesh, model, first, movement, f):
             if before:
                 show_picture(mesh, slot, before)
             continue
-        key = SESSION + repr(sorted(values.items()))
-        if old and im.get('ww_colors') == key:
+        key = repr(sorted(values.items()))
+        if old and LAST.get(im.name) == key:
             continue
         kind = id(model), i
         if kind not in MIXERS or MIXERS[kind][0] is not model:
@@ -148,7 +147,7 @@ def paint(mesh, model, first, movement, f):
         fill(im, a, edge)
         if NEW and mixer.clear:
             show_solid(mesh.materials[slot], a, edge)
-        im['ww_colors'] = key
+        LAST[im.name] = key
 
 
 def names_in(movement, model):
