@@ -22,7 +22,9 @@
 - Extract the whole game first. In Dolphin, right-click the game, go to Properties, then Filesystem, right-click the disc and pick Extract Entire Disc. You can also use [GCFT](https://github.com/LagoLunatic/GCFT) to extract the entire game.
 - In the Blender add-on, press "Open a cutscene" and pick a Demo .arc file that is inside of the extracted game, in files/res/Object. The tool finds the map this cutscene takes place in, shows it, and puts the scene in the right spot.
 - Warning: if you pick a Demo .arc file on its own, away from an extracted game, the tool can't find the map. You only see the characters in Blender without any map. Then you have to press "Show a map" and pick the map yourself. Pick the room, like Room0.arc from a folder in files/res/Stage, and leave Stage.arc next to it, because it says where the scene starts. Make sure to pick the right room or the room you already changed the cutscene to in [Winditor](https://github.com/LordNed/Winditor), see below...
-- The same happens with a new cutscene that no map of the game plays yet.
+- Some characters, like Link or Zelda, are then only simple grey figures, because their models are in other files of the game. To fix that, set "Game" in the add-on to the files/res/Object folder of your extracted game and open the cutscene again.
+- A folder with only your changed files is not enough. The add-on needs all the files of the game to show everything.
+- A new cutscene that no map of the game plays yet also opens without a map, so you have to pick one with "Show a map".
 
 ## What the characters wear and hold
 
@@ -36,6 +38,15 @@
 - "Make a separate .arc file" leaves the file you opened alone. The new one is in the folder "new", and your game doesn't change until you copy it into the game yourself.
 - "Replace the .arc file I opened" writes the scene right into that file, so there is no second one. It will never be the same again, and you can't undo it in Blender, so you have to tick "Yes, I'm sure" first. Leave "Keep a backup of the old file" on. The very first version is always kept in the folder "original", and later ones go into the folder "backup".
 - If you made a movement for Link, LkD00.arc or LkD01.arc is saved the same way, because his movements are in there.
+- Save your .blend file too. The bones of the actors you posed are only in there, and you need them if you want to change a movement later.
+
+## How to put it into the game
+
+- If you made a separate .arc file, copy it from the folder "new" over the old one in files/res/Object of your extracted game. Keep a copy of the old one first.
+- If there is also a LkD00.arc or LkD01.arc in the folder "new", copy that one too. Link needs it for his new movement. Do this before you start with the next cutscene, so nothing gets lost.
+- If you replaced the .arc file inside of your extracted game, it's already in there.
+- Dolphin can play the extracted game right away if you open main.dol in the folder sys. To make an ISO again, use [GCFT](https://github.com/LagoLunatic/GCFT).
+- Before you make an ISO, move the folder that ends with "cutscene" out of files/res/Object. It has your text and your backups in it, and the ISO would only get bigger for nothing.
 
 ## How to play a cutscene in another map
 
@@ -57,6 +68,10 @@
 
 ## Good to know
 
+- The .arc file that you open doesn't change until you save with "Replace the .arc file I opened".
+- When you pose an actor, don't delete or rename its bones. The game needs all of them.
+- A cutscene can have up to 32 actors. Don't add very big models, because the game doesn't have much memory for a cutscene.
+- The eyes always look straight ahead in Blender. In the game they move.
 - Sounds, words and particles are not shown in Blender, but you can change the sounds and particles in the text. The words people say are in another file of the game. The small scenes that are stored in the maps, like opening a door, are not .stb files. Winditor can edit those.
 
 ## License
