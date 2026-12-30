@@ -1,6 +1,7 @@
 # **WW-STB-Cutscene-Editor**
 
-![Uploading Screenshot 2026-12-30 at 1.19.07 AM.png…]()
+<img width="1491" height="869" alt="STB" src="https://github.com/user-attachments/assets/1648637f-36f0-4bc9-b873-8e9d9a479cb1" />
+
 
 
 - There are two kinds of cutscenes in Wind Waker, STB (live, difficult to mod, smaller file size) and prerendered (thp movie files, easier to mod, large file size) This Repo is focued on STB cutscenes while [the other repo is for modding prerendered cutscenes](https://github.com/Divinakra140/Wind-Waker-MP4-THP-Converter). There are only two prerendered thp movies in the game: the intro tapestry and the credits at the end. The rest of the in game cutscenes are STB.
