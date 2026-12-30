@@ -56,6 +56,10 @@ def spline(t, p, k):
     return d * b1 * p[0] + (a * b1 + e * b4) * p[1] + (b * b4 + f * b5) * p[2] + c * b5 * p[3]
 
 
+# a file without any colors. It is only there so the game makes room for colors that start later
+ROOM = 'room_for_colors.brk'
+
+
 class Curve:
     def __init__(self, all_curves, kind, paras):
         self.all, self.kind = all_curves, kind
@@ -371,16 +375,26 @@ class Scene:
         return out
 
     def colors(self, part):
-        """The color movements of an actor: a list of (step, name, it goes round by itself)."""
-        out = []
+        """The color movements of an actor: a list of (step, name, it runs by itself)."""
+        out, played = [], self.play(part)
+        fresh = [x[0] for i, x in enumerate(played) if i and x[1] != played[i - 1][1]]
         for at, c, d in part.commands():
             s = ce.extra_text(d, self.files) or '' if c == 0x81 and part.name[:5] == 'd_act' else ''
             v = s.partition(' [big: ')[2].partition(']')[0].split()
             for kind, name in zip(v[::2], v[1::2]):
-                if kind in ('0x4', '0x7') and name.lower().endswith('.brk'):
+                if kind in ('0x4', '0x7') and name.lower().endswith('.brk') and name.lower() != ROOM:
                     now = (at, name, kind == '0x7')
-                    if not out or out[-1][1:] != now[1:]:
+                    if not out or out[-1][1:] != now[1:] or any(out[-1][0] < x <= at for x in fresh):
                         out.append(now)
+        return out
+
+    def slots(self, part):
+        """Every file an actor gets for its colors: a list of (step, name)."""
+        out = []
+        for at, c, d in part.commands():
+            s = ce.extra_text(d, self.files) or '' if c == 0x81 else ''
+            v = s.partition(' [big: ')[2].partition(']')[0].split()
+            out += [(at, n) for kind, n in zip(v[::2], v[1::2]) if kind in ('0x4', '0x7')]
         return out
 
     def raw_frame(self, state, step):

@@ -3,13 +3,14 @@
 bl_info = {
     'name': 'WW-STB-Cutscene-Editor',
     'author': 'Divinakra',
-    'version': (1, 7, 0),
+    'version': (1, 8, 0),
     'blender': (2, 79, 0),
     'location': '3D View > side panel > WW Cutscene (in Blender 2.79: left side, press T)',
-    'description': 'Opens the cutscenes of The Wind Waker, so you can move the camera, the actors and their bones, and saves them for the game',
+    'description': 'Opens the cutscenes of The Wind Waker, so you can move the camera, the actors, their bones and their colors, and saves them for the game',
     'category': 'Import-Export',
 }
 
+import base64
 import hashlib
 import json
 import math
@@ -25,7 +26,7 @@ import bpy
 import numpy as np
 from bpy.app.handlers import persistent
 from mathutils import Matrix, Vector
-from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, StringProperty
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 from . import bones as bn
 from . import colors as cl
@@ -35,6 +36,7 @@ from . import folders
 from . import models
 from . import paint as pt
 from . import scene as sc
+from . import tints as tn
 from .bones import angles
 
 NEW = bpy.app.version >= (2, 80, 0)
@@ -376,14 +378,36 @@ class Open:
                 self.paints[name] = None
         return self.paints[name]
 
-    def color_now(self, actor, state, step):
-        """(the color movement an actor shows at this step, its frame)"""
+    def color_now(self, actor, state, step, edited={}):
+        """(the color movement an actor shows at this step, its frame). edited: the ones you are changing"""
         now = next((c for c in reversed(self.colors.get(actor, [])) if c[0] <= step), None)
-        m = self.color_movement(now[1]) if now else None
+        m = edited.get(now[1].lower()) or self.color_movement(now[1]) if now else None
         if not m:
             return None, 0
-        # most of them follow the movement of the actor, a few go round and round by themselves
-        return m, round((step - now[0]) % max(m.length, 1) if now[2] else self.scene.raw_frame(state, step), 2)
+        # most of them follow the movement of the actor, a few run by themselves
+        return m, round(self.alone_at(actor, self.colors[actor].index(now), step, edited)[0] if now[2] else self.scene.raw_frame(state, step), 2)
+
+    def alone_at(self, actor, i, step, edited={}):
+        """Colors that run by themselves: (their frame at this step, the step of frame 0). The game starts them at 0, but after others
+        that ran by themselves it goes on at their frame, and then it always goes round."""
+        first, name, _ = self.colors[actor][i]
+        m = edited.get(name.lower()) or self.color_movement(name)
+        size, loop, begin = max(m.length, 1) if m else 1, m.loop if m else 2, 0
+        old = self.colors[actor][i - 1] if i else None
+        if old and old[2] and not any(old[0] < t <= first for t in self.new_models(actor)):
+            begin, loop = int(self.alone_at(actor, i - 1, first, edited)[0]), 2
+        f = begin + max(step - first, 0)
+        turn = f // size
+        if loop == 2:
+            return f % size, first - begin + turn * size
+        if loop in (3, 4) and (loop == 4 or f < 2 * size):
+            return size - f % size if turn % 2 else f % size, first - begin + turn // 2 * 2 * size
+        return min(f, size) if loop == 0 else f if f < size else 0, first - begin
+
+    def new_models(self, actor):
+        """The steps where an actor gets its model. The game makes room for its colors only there."""
+        p = self.plays.get(actor, [])
+        return [s[0] for i, s in enumerate(p) if s[1] and (not i or p[i - 1][1] != s[1])]
 
 
 NOW = {}
@@ -435,12 +459,14 @@ def tagged(scene, kind):
     return [o for o in scene.objects if o.get('ww_kind') == kind]
 
 
-def show(scene, step):
-    """Lets every actor do its movement at this step."""
+def show(scene, step, live=False):
+    """Lets every actor do its movement at this step. live: with the colors you just picked, also without a key"""
     o = opened(scene)
     if not o:
         return
     posed = show_bones(scene, step)
+    edited = {e.name.lower(): tn.Edited(a, e, live) for a in tn.actors(scene) for e in a.ww_colors}
+    skins = {x['ww_name']: x for x in tagged(scene, 'skin') if x.type == 'MESH'} if edited or any(o.colors.values()) else {}
     for obj in tagged(scene, 'actor'):
         states = o.plays.get(obj['ww_name'])
         if not states or obj.type != 'MESH' or obj.mode == 'EDIT':
@@ -456,12 +482,15 @@ def show(scene, step):
             continue
         move = o.movement(state[2], obj['ww_name'])
         f = round(o.scene.frame(state, step, move.length), 3) if move else 0
-        color, cf = o.color_now(obj['ww_name'], state, step)
+        color, cf = o.color_now(obj['ww_name'], state, step, edited)
         now = repr((o.round, name, state[2], f, there))
-        look_now = repr((o.round, name, color and id(color), color and min(max(cf, 0), color.length)))
+        look_now = repr((o.round, name, sorted((k, sorted(v.items())) for k, v in color.at(cf).items()) if isinstance(color, tn.Edited) else
+                         (id(color), min(max(cf, 0), color.length)) if color else None))
         if pt.LAST.get('mesh ' + obj.data.name) != look_now:
             pt.LAST['mesh ' + obj.data.name] = look_now
             pt.paint(obj.data, parts[0].model, 0, color, cf)
+            if obj['ww_name'] in skins:
+                pt.same_look(skins[obj['ww_name']].data)
         if obj.data.get('ww_shown') == now:
             continue
         obj.data['ww_shown'] = now
@@ -988,6 +1017,7 @@ def open_scene(context, path):
     o = NOW[path] = Open(path, scene.ww_game)
     old = tagged(scene, 'start')
     where = matrix(old[0]) if old else None
+    kept = tn.keep(scene) if scene.ww_text == path else []
     forget(scene)
     scene.ww_text = path
     scene.render.fps, scene.render.fps_base = 30, 1
@@ -1010,9 +1040,11 @@ def open_scene(context, path):
     finally:
         BUSY[0] = False
     keep_bones(scene)
+    tn.give_back(scene, kept, {k: [c[1].lower() for c in v] for k, v in o.colors.items()})
     views(context)
     scene.frame_set(0)
     show(scene, 0)
+    swatches(scene)
     return o
 
 
@@ -1675,8 +1707,12 @@ def save_scene(context, where, backup):
     o, scene = opened(context.scene), context.scene
     if not o:
         raise Oops('the text of the scene is gone. Please open it again')
+    painted = write_colors(scene, o)
+    o = make_room(context, o)
     changed = write_scene(context, o)
     many = 'Moved: %s' % ((', '.join(changed[:6]) + (' and %d more' % (len(changed) - 6) if len(changed) > 6 else '')) or 'nothing')
+    if painted:
+        many += '. New colors: %s' % ', '.join(painted)
     if where == 'copy':
         out = ce.save_arc(o.folder)
         return 'INFO', 'Saved. Your game is not changed yet. Copy the new %s into it, from %s. %s' % (o.name, os.path.dirname(out), many)
@@ -1908,6 +1944,561 @@ class WW_OT_map(Openable, bpy.types.Operator):
             self.kind = 'WARNING'
             return 'This map doesn\'t say where %s starts. If it looks wrong, move "start of the scene"' % stb
         return 'The scene is in its place now'
+
+
+# ------------------------------------------------------------------------------- changing the colors
+
+def color_state(context):
+    """What the selected actor shows right now: (the scene, its name, its .brk, the frame of it), or None if it can't have colors."""
+    scene, name = context.scene, chosen(context)
+    o = opened(scene) if name and name[:5] == 'd_act' else None
+    state = state_now(o, scene, name) if o else None
+    if not state or not any(s[1] for s in o.plays[name]):
+        return None
+    now = next((c for c in reversed(o.colors.get(name, [])) if c[0] <= scene.frame_current), None)
+    if not now:
+        return o, name, '', 0
+    a, e = tn.find(scene, now[1])
+    m, f = o.color_now(name, state, scene.frame_current, {e.name.lower(): tn.Edited(a, e)} if e else {})
+    return o, name, now[1], f if m else None
+
+
+def color_edit(context):
+    """The colors you are changing right now: (the scene, the selected actor, who has the keys, the settings, the color frame), or None"""
+    now = color_state(context)
+    a, e = tn.find(context.scene, now[2]) if now else (None, None)
+    return (now[0], now[1], a, e, now[3] or 0) if e else None
+
+
+def run_of(o, name, brk, step):
+    """Where the color frames lie in the scene: (the step of frame 0, steps for one frame, does it run at this step)"""
+    every = o.colors.get(name, [])
+    mine = [i for i, c in enumerate(every) if c[1].lower() == brk.lower()]
+    if not mine:
+        return 0, 1, False
+    i = next((i for i in reversed(mine) if every[i][0] <= step), mine[0])
+    first, _, alone = every[i]
+    last = every[i + 1][0] if i + 1 < len(every) else o.scene.length + 1
+    if alone:
+        a, e = tn.find(bpy.context.scene, brk)
+        return o.alone_at(name, i, step, {brk.lower(): tn.Edited(a, e)} if e else {})[1], 1, step >= first
+    states = o.plays[name]
+    there = [s for k, s in enumerate(states) if s[0] < last and (k + 1 == len(states) or states[k + 1][0] > first)] or states[:1]
+    now = next((s for s in reversed(there) if s[0] <= step), there[0])
+    runs = [s for s in there if s[4][0] == 3 and s[4][1] > 0]
+    if runs:
+        s = now if now in runs else min(runs, key=lambda s: abs(s[0] - step))
+        return s[4][2], sc.FPS / s[4][1], s is now and first <= step < last
+    how, v, since = now[4]
+    return since - (v if how == 2 else 0), 1, False
+
+
+def color_model(o, obj, state):
+    """The body of an actor, that has the materials with the colors."""
+    name = state[1] or next((s[1] for s in o.plays[obj['ww_name']] if s[1]), None)
+    key = next((k for k in o.meshes if k[0] == obj.name and k[1] == name), None)
+    parts = o.meshes[key][0] if key else body(o, obj, name)
+    return parts[0].model if parts else None
+
+
+def actor_of(scene, name):
+    return next((a for a in tagged(scene, 'actor') if a['ww_name'] == name and a.type == 'MESH'), None)
+
+
+def swatches(scene):
+    """The colors in the panel show what the keys say at this moment, also if the scene shows the same colors twice."""
+    o = opened(scene)
+    who = chosen(bpy.context) if o else None
+    for a in tn.actors(scene) if o else ():
+        for e in a.ww_colors:
+            name = next((n for n in (who, a['ww_name']) if n and any(c[1].lower() == e.name.lower() for c in o.colors.get(n, []))), None)
+            state = state_now(o, scene, name) if name else None
+            m, f = o.color_now(name, state, scene.frame_current, {e.name.lower(): tn.Edited(a, e)}) if state else (None, 0)
+            tn.back_to_keys(a, e, f if isinstance(m, tn.Edited) and m.edit.name == e.name else 0)
+
+
+def picked(tint, what, context):
+    """You picked a color in the panel, so you see it right away."""
+    scene, now = context.scene, color_edit(context)
+    if not now:
+        return
+    o, name, a, e, f = now
+    # Blender can give another handle than the one in the list, so look it up
+    i = next((i for i, t in enumerate(a.ww_tints) if (t.file, t.material, t.kind, t.number) == (tint.file, tint.material, tint.kind, tint.number)), None)
+    if i is not None and scene.tool_settings.use_keyframe_insert_auto and f <= e.length:
+        color_key(o, name, a, e, i, what, f, scene.frame_current)
+    show(scene, scene.frame_current, True)
+
+
+def color_key(o, name, a, e, i, what, f, step):
+    start, scale, runs = run_of(o, name, e.name, step)
+    if runs:        # the scene can show the same colors more than once. The keys are where you are working
+        tn.retime(a, e, start, scale)
+    a.ww_tints[i].keyframe_insert(what, frame=tn.Edited(a, e).when(int(round(f))))
+
+
+def refresh(scene):
+    swatches(scene)
+    show(scene, scene.frame_current)
+
+
+def write_colors(scene, o, only=None):
+    """Puts the colors you changed into the folder of the scene, for the new .arc. Gives their names."""
+    out, ready = [], []
+    for a in tn.actors(scene):
+        for e in a.ww_colors:
+            if only and e.name not in only:
+                continue
+            x = tn.Edited(a, e)
+            if not x.rows:
+                raise Oops('nothing was saved. %s has no colors, so press "Add a color" or start it over' % e.name)
+            sign = x.sign()
+            if e.saved == sign:
+                continue
+            try:
+                b = x.pack() if x.tracks()[1] else base64.b64decode(e.base)
+            except (ValueError, struct.error):
+                raise Oops('nothing was saved. %s is too long for one file. Make it shorter' % e.name)
+            ready.append((e, b, sign))
+    for e, b, sign in ready:
+        if b != o.file(o.arc, e.name):
+            put_file(o, e.name, b)
+            out.append(e.name)
+        e.base, e.saved = base64.b64encode(b).decode('ascii'), sign
+    return out
+
+
+def put_file(o, name, b):
+    """Adds a file to the scene, or replaces it."""
+    add = os.path.join(o.folder, 'files to add')
+    if not os.path.isdir(add):
+        os.makedirs(add)
+    ce.write(os.path.join(add, name), b)
+    o.arc.put(name, b)
+    o.paints.pop(name, None)
+
+
+def put_words(s, part, step, words):
+    """Puts colors onto the line at this step, together with what is there already. Gives the command when it needs a new one."""
+    for x in part.lines:
+        for i, (c, d) in enumerate(x[2]) if x[0] == step and x[1] == 0x80 else ():
+            t = ce.extra_text(d, s.files) or '' if c == 0x81 else ''
+            m = re.match(r'^(extra 1 .*?\[big(?: list)?: )([^\]]*)(\].*)$', t)
+            if m:
+                v = m.group(2).split()
+                v = [y for k in range(0, len(v), 2) if v[k] not in ('0x4', '0x7') for y in v[k:k + 2]]
+                x[2][i] = ce.command_data('actor', m.group(1) + ' '.join(v + words.split()) + m.group(3), s.files)
+                return []
+    return [ce.command_data('actor', 'extra 1 [big: %s]' % words, s.files)]
+
+
+def make_room(context, o):
+    """The game makes room for the colors of an actor when it gets its model, for as many as its first .brk has. Later ones only use
+    this room, and without it the game would crash. So the first one gets as many as the biggest one needs."""
+    need, first, lines = [0, 0], {}, []
+    for p in o.scene.actors():
+        every, starts = o.scene.slots(p) if p.name[:5] == 'd_act' else [], o.new_models(p.name)
+        for start, end in zip(starts, starts[1:] + [o.scene.length + 1]):
+            mine = [(at, n) for at, n in every if start <= at < end]
+            sizes = [cl.counts(b) for b in (o.file(o.arc, n) for _, n in mine if n.lower() != tn.ROOM) if b and b[4:7] == b'brk']
+            if not sizes:
+                continue
+            most, n = [max(x) for x in zip(*sizes)], mine[0][1].lower()
+            if mine[0][0] == start and n != tn.ROOM:
+                first[n] = [max(x) for x in zip(first.get(n, (0, 0)), most)]
+                continue
+            need = [max(x) for x in zip(need, most)]
+            if mine[0][0] != start:
+                lines.append((p.name, start))
+    for n, most in first.items():
+        b = o.file(o.arc, n)
+        if b and b[4:7] == b'brk' and any(x < y for x, y in zip(cl.counts(b), most)):
+            put_file(o, n, tn.with_room(cl.Colors(b), most))
+    old = o.file(o.arc, tn.ROOM)
+    if any(need) and (old is None or any(x < y for x, y in zip(cl.counts(old), need))):
+        put_file(o, tn.ROOM, tn.with_room(cl.Colors.empty(1, 0), need))
+    if lines:
+        o = NOW[o.path] = Open(o.path, context.scene.ww_game)
+
+        def change(s):
+            for name, step in lines:
+                part = s.part('actor', name)
+                new = part and put_words(s, part, step, '0x4 ' + tn.ROOM)
+                if new:
+                    part.add(step, new, first=False)
+        change_text(context, o, change)
+    return o
+
+
+def start_colors(context, o, name, step, brk, alone):
+    """Writes into the text that an actor shows a color movement from this step on. alone: again and again, without the movement of the actor"""
+    def change(s):
+        part = s.part('actor', name)
+        if part is None:
+            raise Oops('"%s" is not in the text' % name)
+        if step > part.end:
+            raise Oops('the part of %s is over at this moment. Go to an earlier time' % name)
+        words, state = '%s %s' % ('0x7' if alone else '0x4', brk), next((x for x in reversed(s.play(part)) if x[0] <= step), None)
+        new = put_words(s, part, step, words)
+        # without this the time of the actor doesn't run
+        still = not any(c >> 5 == 59 and at <= step for at, c, _ in part.commands() if c > 255)
+        if still or not alone and (state is None or state[2] is None and state[4][0] == 2):
+            # nothing moves this actor, so its time doesn't run yet
+            run = ce.command_data('actor', 'frame runs 30', s.files)
+            for x in part.lines:
+                if x[0] == step and x[1] == 0x80:
+                    x[2] = [p for p in x[2] if p[0] < 256 or p[0] >> 5 != run[0] >> 5]
+            new.append(run)
+        if new:
+            part.add(step, new, first=False)
+    change_text(context, o, change)
+
+
+class WithColors(Openable):
+    @classmethod
+    def poll(cls, context):
+        try:
+            return bool(context.scene.ww_text) and color_edit(context) is not None
+        except (Oops, OSError):
+            return False
+
+
+class CanColor(Openable):
+    @classmethod
+    def poll(cls, context):
+        try:
+            return bool(context.scene.ww_text) and color_state(context) is not None
+        except (Oops, OSError):
+            return False
+
+
+class WW_OT_color_edit(CanColor, bpy.types.Operator):
+    """Turns these colors into keys, so you can change them. Your files only change when you save"""
+    bl_idname = 'ww.color_edit'
+    bl_label = 'Change these colors'
+
+    def go(self, context):
+        self.now(context)
+        scene = context.scene
+        o, name, brk, _ = color_state(context)
+        b = o.file(o.arc, brk) if brk else None
+        if not b or not o.color_movement(brk):
+            raise Oops('%s is not in this .arc file' % brk if brk else 'this actor has no color animation at this moment')
+        if not tn.find(scene, brk)[1]:
+            a = actor_of(scene, name)
+            start, scale, _ = run_of(o, name, brk, scene.frame_current)
+            tn.begin(a, color_model(o, a, state_now(o, scene, name)), next(f['name'] for f in o.arc.real() if f['name'].lower() == brk.lower()), cl.Colors(b), b, start, scale)
+        refresh(scene)
+        return 'Go to a moment of the scene, pick a color and press the button next to it to make a key'
+
+
+def color_items(self, context):
+    now = color_state(context)
+    a = actor_of(context.scene, now[1]) if now else None
+    model = color_model(now[0], a, state_now(now[0], context.scene, now[1])) if a else None
+    fit = [f['name'] for f in now[0].arc.real() if f['name'].lower().endswith('.brk')] if model else []
+    fit = [n for n in fit if now[0].color_movement(n) and pt.names_in(now[0].color_movement(n), model)]
+    LISTS['color'] = [(n, n, '') for n in sorted(fit)] or [('-', 'no colors for this model', '')]
+    return LISTS['color']
+
+
+def every_item(self, context):
+    """All colors of the model, for a new color animation."""
+    LISTS['every'] = colors_of(context, False)
+    return LISTS['every']
+
+
+def left_items(self, context):
+    """The colors of the model that are not in this color animation yet."""
+    LISTS['left'] = colors_of(context, True)
+    return LISTS['left']
+
+
+def colors_of(context, only_new):
+    now = color_state(context)
+    a = actor_of(context.scene, now[1]) if now else None
+    model = color_model(now[0], a, state_now(now[0], context.scene, now[1])) if a else None
+    who, e = tn.find(context.scene, now[2]) if now and only_new else (None, None)
+    there = {(t.material, t.kind, t.number) for t in who.ww_tints if t.file == e.name} if e else ()
+    return [('|'.join((m, k, str(n))), '%s, %s %d' % (m, 'color' if k == 'color' else 'fixed color', n + 1), '')
+                     for m, k, n in (tn.choices(model) if model else []) if (m, k, n) not in there] or \
+        [('none', 'Every color is already there' if there else 'This model has no colors that can change', '')]
+
+
+WITH = 'with', 'Together with the movement', 'It starts over when the actor starts another movement, and stops when the actor stands still. The game mostly does it like this'
+ALONE = 'alone', 'By itself, from here on', 'It starts at this moment, whatever the actor does'
+
+
+def normal(model, material, kind, number):
+    """How a color is without a color animation."""
+    mixer = tn.used_colors(model, material)[1]
+    return [[(0, int(v), 0, 0)] for v in (mixer.color if kind == 'color' else mixer.constant)[number]]
+
+
+@props
+class WW_OT_color_start(CanColor, bpy.types.Operator):
+    """The selected actor shows another color animation from this moment of the scene on"""
+    bl_idname = 'ww.color_start'
+    bl_label = 'Colors from here on'
+    name = EnumProperty(name='Colors', items=color_items)
+    how = EnumProperty(name='Play it', items=[WITH, ALONE])
+
+    def invoke(self, context, event):
+        o, name, _, _ = color_state(context)
+        state = state_now(o, context.scene, name)
+        self.how = 'alone' if state[2] is not None and state[4][0] == 2 else 'with'      # it stands still
+        return context.window_manager.invoke_props_dialog(self, width=wide(context, 340))
+
+    def go(self, context):
+        o, name, step = self.now(context), chosen(context), context.scene.frame_current
+        if self.name == '-':
+            raise Oops('there are no color animations for this model in this .arc file. Press "New color animation" to make one')
+        start_colors(context, o, name, step, self.name, self.how == 'alone')
+        refresh(context.scene)
+        return '%s shows %s from %.2f seconds on' % (name, self.name, step / sc.FPS)
+
+
+@props
+class WW_OT_color_new(CanColor, bpy.types.Operator):
+    """Makes a new color animation (.brk) for the selected actor, that starts at this moment of the scene"""
+    bl_idname = 'ww.color_new'
+    bl_label = 'New color animation'
+    title = StringProperty(name='Name', default='my_colors', description='Letters, numbers and _')
+    which = EnumProperty(name='Changes', items=every_item, description='You can add more colors later')
+    how = EnumProperty(name='Play it', items=[ALONE, WITH])
+    seconds = FloatProperty(name='Seconds', default=1, min=.04, max=1000, description='How long it is, from this moment on')
+
+    def invoke(self, context, event):
+        o, name, _, _ = color_state(context)
+        there, i = {f['name'].lower() for f in o.arc.real()}, 1
+        self.title = 'my_colors'
+        while self.title.lower() + '.brk' in there:
+            i += 1
+            self.title = 'my_colors_%d' % i
+        step = context.scene.frame_current
+        self.how, self.seconds = 'alone', max(context.scene.frame_end - step, 1) / sc.FPS
+        return context.window_manager.invoke_props_dialog(self, width=wide(context, 340))
+
+    def go(self, context):
+        o, scene, step = self.now(context), context.scene, context.scene.frame_current
+        name = color_state(context)[1]
+        title = re.sub(r'\.brk$', '', self.title.strip(), flags=re.I)
+        if not re.match(r'^[a-zA-Z0-9_]{1,40}$', title):
+            raise Oops('the name can only have letters, numbers and _')
+        brk = title + '.brk'
+        if o.file(o.arc, brk) is not None:
+            raise Oops('there is a %s already. Take another name, or pick it with "Colors from here on"' % brk)
+        if self.which == 'none':
+            raise Oops('this model has no colors that can change')
+        a = actor_of(scene, name)
+        model = color_model(o, a, state_now(o, scene, name))
+        material, kind, number = self.which.rsplit('|', 2)
+        key = material, kind, int(number)
+        lines = normal(model, *key)
+        # the text can only have the name of a file that is there
+        alone, state = self.how == 'alone', state_now(o, scene, name)
+        long = max(int(round(self.seconds * sc.FPS)), 1)
+        b = cl.pack({key: lines}, long, 0)
+        put_file(o, brk, b)
+        fresh = NOW[o.path] = Open(o.path, scene.ww_game)
+        try:
+            start_colors(context, fresh, name, step, brk, alone)
+        except Oops:
+            os.remove(os.path.join(o.folder, 'files to add', brk))
+            NOW.pop(o.path)
+            raise
+        start, scale, runs = run_of(fresh, name, brk, step)
+        if runs:        # its time is not always at 0 here
+            long = max(int(math.ceil((step + long - start) / scale)), 1)
+        m = cl.Colors(cl.pack({key: lines}, min(long, 30000), 0))
+        a = actor_of(scene, name)
+        tn.begin(a, color_model(fresh, a, state_now(fresh, scene, name)), brk, m, b, start, scale)
+        refresh(scene)
+        return 'Made %s. Pick a color and press the button next to it to make a key' % brk
+
+
+class WW_OT_color_off(CanColor, bpy.types.Operator):
+    """The selected actor doesn't start these colors any more. The .brk file stays in the .arc, so you can use it again with "Colors from here on\""""
+    bl_idname = 'ww.color_off'
+    bl_label = 'Take these colors off'
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def go(self, context):
+        o, scene = self.now(context), context.scene
+        _, name, brk, _ = color_state(context)
+        now = next((c for c in reversed(o.colors.get(name, [])) if c[0] <= scene.frame_current), None)
+        if not now:
+            raise Oops('this actor has no color animation at this moment')
+
+        def change(s):
+            part = s.part('actor', name)
+            end = next((c[0] for c in o.colors[name] if c[0] > now[0]), None)
+            for x in part.lines if part else ():
+                if x[1] == 0x80 and now[0] <= x[0] and (end is None or x[0] < end):
+                    x[2] = [p for p in (without(s, p) for p in x[2]) if p]
+                    if not x[2]:
+                        x[1] = -1
+            if part:
+                part.lines = [x for x in part.lines if x[1] != -1]
+        change_text(context, o, change)
+        a, e = tn.find(scene, brk)
+        if e and not any(c[1].lower() == brk.lower() for v in o.colors.values() for c in v):
+            for x in write_colors(scene, o, [e.name]) if tn.Edited(a, e).rows else ():      # what you made stays in the file
+                self.report({'INFO'}, 'Kept your colors in %s' % x)
+            tn.end(a, e)
+        refresh(scene)
+        return '%s doesn\'t start %s any more at %.2f seconds' % (name, brk, now[0] / sc.FPS)
+
+
+def without(s, p):
+    """A command without its colors, or None when there is nothing else in it."""
+    t = ce.extra_text(p[1], s.files) or '' if p[0] == 0x81 else ''
+    m = re.match(r'^(extra 1 .*?\[big(?: list)?: )([^\]]*)(\].*)$', t)
+    v = m.group(2).split() if m else []
+    left = [y for k in range(0, len(v), 2) if v[k] not in ('0x4', '0x7') for y in v[k:k + 2]]
+    if left == v:
+        return p
+    return ce.command_data('actor', m.group(1) + ' '.join(left) + m.group(3), s.files) if left or m.group(1).count('[') > 1 else None
+
+
+@props
+class WW_OT_color_fresh(WithColors, bpy.types.Operator):
+    """Reads these colors from the file again. What you changed in Blender and didn't save is lost"""
+    bl_idname = 'ww.color_fresh'
+    bl_label = 'Start the colors over'
+    which = EnumProperty(name='Read', items=[('own', 'The last one you saved', 'If you never saved it, this is the one of the game'),
+                                             ('game', 'The original of the game', 'The one in the .arc file you opened first')])
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def go(self, context):
+        self.now(context)
+        o, name, a, e, _ = color_edit(context)
+        old, brk = os.path.join(o.folder, 'original', o.name), e.name
+        b = o.file(ce.Arc(ce.read(old)) if self.which == 'game' else o.arc, brk)
+        if not b:
+            raise Oops('%s is your own, so the game has no original of it' % brk)
+        start, scale = e.start, e.scale
+        tn.end(a, e)
+        tn.begin(a, color_model(o, a, state_now(o, context.scene, a['ww_name'])), brk, cl.Colors(b), b, start, scale)
+        refresh(context.scene)
+        return '%s is the way it was in the file again' % brk
+
+
+@props
+class WW_OT_color_key(WithColors, bpy.types.Operator):
+    """Makes a key at this moment, so the color stays. If there is a key already and nothing changed, it takes the key away"""
+    bl_idname = 'ww.color_key'
+    bl_label = 'Make a color key'
+    number = IntProperty(options={'HIDDEN'})
+    what = StringProperty(options={'HIDDEN'})
+
+    def go(self, context):
+        self.now(context)
+        scene = context.scene
+        o, name, a, e, f = color_edit(context)
+        if not 0 <= f <= e.length:
+            raise Oops('the colors end at frame %d. Go to an earlier moment, or raise "Last color frame"' % e.length)
+        x, f = tn.Edited(a, e), int(round(f))
+        there, new = x.keyed(self.number, self.what, f)
+        lines = x.lines(self.number, self.what)
+        if there and not new:
+            if any(line is None or len(line.keyframe_points) < 2 for line in lines):
+                raise Oops('this is the only key of this color, so it stays')
+            for line in lines:
+                for k in x.keys_at(line, f):
+                    line.keyframe_points.remove(k)
+                line.update()
+        else:
+            color_key(o, name, a, e, self.number, self.what, f, scene.frame_current)
+        refresh(scene)
+
+
+@props
+class WW_OT_color_add(WithColors, bpy.types.Operator):
+    """Adds another color of the model that can change over time"""
+    bl_idname = 'ww.color_add'
+    bl_label = 'Add a color'
+    bl_property = 'which'
+    which = EnumProperty(items=left_items, name='Color')
+
+    def go(self, context):
+        self.now(context)
+        if self.which == 'none':
+            return
+        o, name, a, e, _ = color_edit(context)
+        material, kind, number = self.which.rsplit('|', 2)
+        me = actor_of(context.scene, name)
+        model = color_model(o, me, state_now(o, context.scene, name))
+        tn.add(a, e, model, material, kind, int(number), normal(model, material, kind, int(number)))
+        refresh(context.scene)
+
+
+@props
+class WW_OT_color_remove(WithColors, bpy.types.Operator):
+    """Takes this color out of the color animation. The model shows its normal color again"""
+    bl_idname = 'ww.color_remove'
+    bl_label = 'Take this color out'
+    number = IntProperty(options={'HIDDEN'})
+
+    def go(self, context):
+        self.now(context)
+        a = color_edit(context)[2]
+        tn.remove_row(a, self.number)
+        refresh(context.scene)
+
+
+def draw_colors(layout, context):
+    """The part of the panel for the colors of the selected actor."""
+    now = color_state(context)
+    if not now:
+        return
+    o, name, brk, f = now
+    b = layout.box()
+    a, e = tn.find(context.scene, brk)
+    r = b.row(align=True)
+    r.label(text='Colors: ' + (brk or 'none at this moment'), icon='COLOR')
+    if e:
+        r.operator('ww.color_fresh', text='', icon='FILE_REFRESH')
+    if brk:
+        r.operator('ww.color_off', text='', icon='X')
+    if e:
+        x, open_, at = tn.Edited(a, e), False, int(round(f or 0))
+        for i, t in x.rows:
+            c = b.column(align=True)
+            r = c.row(align=True)
+            r.label(text=tn.title(t))
+            r.operator('ww.color_remove', text='', icon='X', emboss=False).number = i
+            if not t.rgb and not t.has_alpha:
+                c.label(text='This model doesn\'t show it')
+            for what in [w for w, on in (('color', t.rgb), ('alpha', t.has_alpha)) if on]:
+                there, new = x.keyed(i, what, min(max(at, 0), e.length))
+                r = c.row(align=True)
+                r.prop(t, what, text='' if what == 'color' else 'Alpha', slider=what == 'alpha')
+                k = r.operator('ww.color_key', text='', icon=('DECORATE_KEYFRAME' if there else 'DECORATE_ANIMATE') if NEW else 'SPACE2' if there else 'SPACE3')
+                k.number, k.what = i, what
+                open_ = open_ or new
+        if open_:
+            b.label(text='Press the button next to it to keep it', icon='ERROR')
+        if at > e.length:
+            b.label(text='The colors end at frame %d' % e.length, icon='ERROR')
+        else:
+            b.label(text='Color frame %d%s' % (at, '' if run_of(o, name, brk, context.scene.frame_current)[2] else ', it doesn\'t run here'))
+        c = b.column(align=True)
+        c.operator_menu_enum('ww.color_add', 'which', icon='ZOOMIN' if not NEW else 'ADD')
+        c.prop(e, 'length')
+        if any(n.lower() == brk.lower() and alone for _, n, alone in o.colors.get(name, [])):
+            c.prop(e, 'loop')
+    elif brk and f is None:
+        b.label(text='It is not in this .arc file', icon='ERROR')
+    elif brk:
+        b.operator('ww.color_edit', icon='COLOR')
+    c = b.column(align=True)
+    c.operator('ww.color_start', icon='ACTION')
+    c.operator('ww.color_new', icon='ZOOMIN' if not NEW else 'ADD')
 
 
 # Blender forgets the words in a list if nobody else keeps them
@@ -2297,6 +2888,10 @@ class WW_PT_panel(bpy.types.Panel):
             c = b.column_flow(columns=2, align=True)
             for k, _, _, seen in things if s.ww_things else ():
                 c.operator('ww.wear', text=k, icon='HIDE_OFF' if seen and NEW else 'HIDE_ON' if NEW else 'RESTRICT_VIEW_OFF' if seen else 'RESTRICT_VIEW_ON').what = k
+        try:
+            draw_colors(l, context)
+        except (Oops, OSError):
+            pass
         l.operator('ww.again', icon='FILE_REFRESH')
         if FOLDERS.picked():
             c = l.column(align=True)
@@ -2316,6 +2911,53 @@ def on_frame(scene, *_):
             pass
 
 
+@persistent
+def on_colors(scene, *_):
+    """After Blender moved the colors in the panel along with their keys."""
+    if not BUSY[0] and getattr(scene, 'ww_text', '') and tn.actors(scene):
+        try:
+            swatches(scene)
+        except (Oops, OSError):
+            pass
+
+
+@persistent
+def on_change(*_):
+    """When you move a color key, undo something or pick another actor, you see it right away."""
+    scene = bpy.context.scene
+    if BUSY[0] or tn.BUSY or not scene or not getattr(scene, 'ww_text', ''):
+        return
+    there = tn.actors(scene)
+    if not there and not tn.SEEN:
+        return
+    new, old = {a.name: tn.values(a) for a in there}, tn.SEEN.get('keys')
+    who, before = chosen(bpy.context), tn.SEEN.get('who')
+    if (new, who) == (old, before):
+        return
+    try:
+        if {k: v[::2] for k, v in new.items()} != {k: v[::2] for k, v in (old or {}).items()} or who != before:
+            swatches(scene)
+            show(scene, scene.frame_current)
+        else:
+            show(scene, scene.frame_current, True)
+    except (Oops, OSError):
+        pass
+    tn.SEEN.clear()
+    if there:
+        tn.SEEN.update(keys={a.name: tn.values(a) for a in there}, who=who)
+
+
+def longer(context):
+    try:
+        show(context.scene, context.scene.frame_current)
+    except (Oops, OSError):
+        pass
+
+
+def changes():
+    return bpy.app.handlers.depsgraph_update_post if NEW else bpy.app.handlers.scene_update_post
+
+
 def frames():
     """Blender 2.79 only shows new shapes while it plays if it gets them before it goes to the next frame."""
     return bpy.app.handlers.frame_change_post if NEW else bpy.app.handlers.frame_change_pre
@@ -2325,10 +2967,11 @@ def frames():
 def on_load(*_):
     pt.LAST.clear()
     NOW.clear()
+    tn.SEEN.clear()
 
 
 PROMPT = folders.prompts({'WW_OT_backup': 'Choosing backup folder', 'WW_OT_folder': 'Choosing the folder for your cutscene files', 'WW_OT_game': 'Choosing a complete game'})
-CLASSES = [WW_OT_folder, WW_OT_open, WW_OT_missing, WW_OT_game, WW_OT_backup, WW_OT_now, WW_OT_wait, WW_OT_sure, WW_OT_answer, WW_OT_nothing, WW_OT_write, WW_OT_again, WW_OT_save, WW_OT_map, WW_OT_actor, WW_OT_move, WW_OT_bones, WW_OT_bck, WW_OT_wear, WW_OT_wide, WW_OT_look, WW_PT_panel]
+CLASSES = [tn.Tint, tn.Edit, WW_OT_folder, WW_OT_open, WW_OT_missing, WW_OT_game, WW_OT_backup, WW_OT_now, WW_OT_wait, WW_OT_sure, WW_OT_answer, WW_OT_nothing, WW_OT_write, WW_OT_again, WW_OT_save, WW_OT_map, WW_OT_actor, WW_OT_move, WW_OT_bones, WW_OT_bck, WW_OT_wear, WW_OT_color_edit, WW_OT_color_start, WW_OT_color_new, WW_OT_color_off, WW_OT_color_fresh, WW_OT_color_key, WW_OT_color_add, WW_OT_color_remove, WW_OT_wide, WW_OT_look, WW_PT_panel]
 
 
 def register():
@@ -2347,7 +2990,12 @@ def register():
     s.ww_map = StringProperty(options={'HIDDEN'})
     s.ww_others = StringProperty(options={'HIDDEN'})
     s.ww_things = BoolProperty(name='What it wears and holds', default=True, description='Opens or closes this list')
+    bpy.types.Object.ww_tints = CollectionProperty(type=tn.Tint)
+    bpy.types.Object.ww_colors = CollectionProperty(type=tn.Edit)
+    tn.CALLS.update(picked=picked, longer=longer)
     frames().append(on_frame)
+    bpy.app.handlers.frame_change_post.append(on_colors)
+    changes().append(on_change)
     bpy.app.handlers.load_post.append(on_load)
 
 
@@ -2355,6 +3003,9 @@ def unregister():
     for t in folders.file_window_tops():
         t.remove(PROMPT)
     frames().remove(on_frame)
+    bpy.app.handlers.frame_change_post.remove(on_colors)
+    changes().remove(on_change)
+    del bpy.types.Object.ww_tints, bpy.types.Object.ww_colors
     bpy.app.handlers.load_post.remove(on_load)
     for n in ('ww_text', 'ww_base', 'ww_length', 'ww_game', 'ww_map', 'ww_others', 'ww_things'):
         delattr(bpy.types.Scene, n)

@@ -81,6 +81,17 @@ def picture_of(mesh, slot):
     return next((s.texture.image for s in m.texture_slots if s and s.texture and s.texture.type == 'IMAGE'), None)
 
 
+def same_look(mesh):
+    """In Blender 2.79 every mesh has its own pictures. This gives a copy of an actor the ones that its materials show now."""
+    if NEW or not mesh.uv_textures:
+        return
+    now = [picture_of(mesh, i) for i in range(len(mesh.materials))]
+    for face, x in zip(mesh.polygons, mesh.uv_textures[0].data):
+        im = now[face.material_index] if face.material_index < len(now) else None
+        if im and x.image != im:
+            x.image = im
+
+
 def see_through(m):
     """A picture that slowly fades needs more than "there or not there"."""
     if hasattr(m, 'surface_render_method'):

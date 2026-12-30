@@ -130,6 +130,11 @@ def names_table(names):
     return head + text
 
 
+def counts(b):
+    """How many colors and how many fixed colors a .brk has"""
+    return get('>2H', b, 0x2c)
+
+
 def pack(tracks, length, loop):
     """A .brk file. tracks: like in Colors"""
     fill = b'This is padding data to alignment.....'

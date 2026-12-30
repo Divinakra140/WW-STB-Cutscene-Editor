@@ -38,6 +38,20 @@
 - Select an actor and look under "What it wears and holds". There you can show or hide its weapons and other things with one click. Link has his swords, shields, items and other hands there.
 - This is only to see how it looks in Blender. The code of the game decides what an actor holds in the cutscene.
 
+## How to change colors over time
+
+- A .brk file changes the colors of a model over time, and it can also make something appear, disappear or glow. You can change these colors right in your cutscene.
+- Select an actor. If it shows a color animation at this moment, you see its name under "Colors" in the panel. Press "Change these colors", and its keys are in the timeline, at the moments of the scene where you see them.
+- Go to a moment, pick a color or change the alpha, and press the button next to it to make a key. Press it again to take the key away. "Make keys by itself" also works for colors.
+- Alpha says how much of something you can see. For most things 0.00 is invisible and 1.00 is all there. For a few, like the stone around Ganondorf, it's the other way around.
+- "Add a color" lists all the other colors of the model that you can change. The game mixes several colors for one material, so try them and look at the model.
+- "New color animation" makes your own for the selected actor, starting at the moment you are at. "Colors from here on" gives it one that is in the .arc file already.
+- "By itself" means it runs from that moment on, whatever the actor does. "Together with the movement" means it starts over when the actor starts another movement, and stops when the actor stands still.
+- The button with the X at the top takes the colors off again. The .brk file stays in the .arc, so you can use it again.
+- If several actors use the same .brk file, the change shows on all of them.
+- The game only makes room for the colors of an actor when it gets its model. The add-on takes care of that when you save. That's why you can see room_for_colors.brk in the text.
+- This works for the objects and characters that have their model in the Demo .arc file, called d_act and a number. Link, Zelda and the others with their own .arc files don't take colors from a cutscene.
+
 ## How to save it from Blender
 
 - Press "Save for the game". A window asks you if you want a separate .arc file, or if the one you opened gets replaced.
@@ -81,7 +95,7 @@
 - A cutscene can have up to 32 actors. Don't add very big models, because the game doesn't have much memory for a cutscene.
 - The eyes always look straight ahead in Blender. In the game they move.
 - Color animations (.brk) play in Blender too, for example when Ganondorf turns to stone in Demo43.arc or when something glows. In new versions of Blender, use the Material Preview view to see a smooth fade. The normal solid view shows it with small dots.
-- To change a color animation, open the same Demo .arc file in [WW-BCK-Animation-Editor](https://github.com/Divinakra140/WW-BCK-Animation-Editor). In the text of the cutscene you can pick which one plays.
+- To change the colors of a model outside of a cutscene, use [WW-BCK-Animation-Editor](https://github.com/Divinakra140/WW-BCK-Animation-Editor).
 - Sounds, words and particles are not shown in Blender, but you can change the sounds and particles in the text. The words people say are in another file of the game. The small scenes that are stored in the maps, like opening a door, are not .stb files. Winditor can edit those.
 
 ## License
