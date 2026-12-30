@@ -240,6 +240,11 @@ To take an actor out again, delete its part in the text. Sounds, words and parti
 in Blender, so you change those in the text. The eyes always look straight ahead here, and the
 colors can look a bit different from the game, because the game mixes several pictures for them.
 
+Color animations (.brk) play in Blender too, for example when the stone around Ganondorf fades away
+or something glows. In new versions of Blender, use the Material Preview view to see a smooth fade.
+The normal solid view shows it with small dots. You can't edit them in Blender, but in the text you
+can pick which one plays.
+
 
 Making your own movements
 

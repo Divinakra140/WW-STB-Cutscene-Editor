@@ -76,6 +76,7 @@
 - When you pose an actor, don't delete or rename its bones. The game needs all of them.
 - A cutscene can have up to 32 actors. Don't add very big models, because the game doesn't have much memory for a cutscene.
 - The eyes always look straight ahead in Blender. In the game they move.
+- Color animations (.brk) play in Blender, for example when the stone around Ganondorf fades away or something glows. You need the Material Preview view for the smooth fade in new versions of Blender. The normal solid view shows it with small dots. You can't edit them in Blender, but in the text you can pick which one plays.
 - Sounds, words and particles are not shown in Blender, but you can change the sounds and particles in the text. The words people say are in another file of the game. The small scenes that are stored in the maps, like opening a door, are not .stb files. Winditor can edit those.
 
 ## License

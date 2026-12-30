@@ -3,7 +3,7 @@
 bl_info = {
     'name': 'WW-STB-Cutscene-Editor',
     'author': 'Divinakra',
-    'version': (1, 6, 0),
+    'version': (1, 7, 0),
     'blender': (2, 79, 0),
     'location': '3D View > side panel > WW Cutscene (in Blender 2.79: left side, press T)',
     'description': 'Opens the cutscenes of The Wind Waker, so you can move the camera, the actors and their bones, and saves them for the game',
@@ -28,10 +28,12 @@ from mathutils import Matrix, Vector
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, StringProperty
 
 from . import bones as bn
+from . import colors as cl
 from . import cutscene_editor as ce
 from . import extras as ex
 from . import folders
 from . import models
+from . import paint as pt
 from . import scene as sc
 from .bones import angles
 
@@ -214,6 +216,7 @@ class Open:
         self.files = ce.Files(self.arc)
         self.places, self.gone = places_for(self.home, game), None
         self.others, self.meshes, self.moves, self.ready = {}, {}, {}, {}
+        self.paints = {}
         self.wears, self.wears_text = {}, '{}'      # {actor: {thing: if you see it}}, only what was changed
         self.more, self.new_link = None, {}
         self.read()
@@ -231,6 +234,7 @@ class Open:
             self.new_link = {i: p for i, _, p in ce.link_files(self.folder)}
             self.more.mine.update({i: n for i, n, _ in ce.link_files(self.folder)})
         self.plays = {p.name: self.scene.play(p) for p in self.scene.actors()}
+        self.colors = {p.name: self.scene.colors(p) for p in self.scene.actors()}
         self.round = str(time.time())       # what the actors show from before is old now
 
     def other(self, name):
@@ -362,6 +366,25 @@ class Open:
                 self.moves[key] = None
         return self.moves[key]
 
+    def color_movement(self, name):
+        """A .brk of this scene"""
+        if name not in self.paints:
+            b = self.file(self.arc, name)
+            try:
+                self.paints[name] = cl.Colors(b) if b else None
+            except (ValueError, IndexError, struct.error):
+                self.paints[name] = None
+        return self.paints[name]
+
+    def color_now(self, actor, state, step):
+        """(the color movement an actor shows at this step, its frame)"""
+        now = next((c for c in reversed(self.colors.get(actor, [])) if c[0] <= step), None)
+        m = self.color_movement(now[1]) if now else None
+        if not m:
+            return None, 0
+        # most of them follow the movement of the actor, a few go round and round by themselves
+        return m, round((step - now[0]) % max(m.length, 1) if now[2] else self.scene.raw_frame(state, step), 2)
+
 
 NOW = {}
 BUSY = [False]
@@ -433,7 +456,12 @@ def show(scene, step):
             continue
         move = o.movement(state[2], obj['ww_name'])
         f = round(o.scene.frame(state, step, move.length), 3) if move else 0
+        color, cf = o.color_now(obj['ww_name'], state, step)
         now = repr((o.round, name, state[2], f, there))
+        look_now = pt.SESSION + repr((o.round, name, color and id(color), color and min(max(cf, 0), color.length)))
+        if obj.data.get('ww_color') != look_now:
+            obj.data['ww_color'] = look_now
+            pt.paint(obj.data, parts[0].model, 0, color, cf)
         if obj.data.get('ww_shown') == now:
             continue
         obj.data['ww_shown'] = now
@@ -563,7 +591,7 @@ def make_mesh(name, parts):
     joints = parts[0].model.joints_at()
     points = to_blender(np.concatenate([x.points(joints) for x in parts]))
     mesh = bpy.data.meshes.new('ww ' + name)
-    tris, uvs, mats, images, at, first = [], [], [], [], 0, 0
+    tris, uvs, mats, images, looks, at, first = [], [], [], [], [], 0, 0
     for part in parts:
         model, (f, uv, ma) = part.model, part.faces
         uv = np.array(uv, float)
@@ -571,7 +599,7 @@ def make_mesh(name, parts):
         uvs.append(uv)
         mats += [x + first for x in ma]
         for i, (n, info) in enumerate(model.material):
-            im, edge, mine = None, False, np.repeat(np.array(ma, int) == i, 3)
+            im, edge, mine, look_of = None, False, np.repeat(np.array(ma, int) == i, 3), None
             try:
                 p = model.picture(info) if info else None
                 if p:
@@ -581,9 +609,11 @@ def make_mesh(name, parts):
                     edge = all(p.wrap[x] == 0 or not past[x] for x in (0, 1))
                     im = make_picture(p, double, edge, i in model.solid)
                     uv[mine] *= [.5 if x else 1 for x in double]
+                    look_of = double + [edge]
             except (ValueError, IndexError):
                 im = None
             images.append(im)
+            looks.append(look_of)
             mesh.materials.append(make_material(n, im, edge))
         at += len(model.which)
         first += len(model.material)
@@ -601,6 +631,7 @@ def make_mesh(name, parts):
         if not NEW:
             for face, m in zip(mesh.uv_textures[0].data, mats):
                 face.image = images[m]
+    pt.remember(mesh, looks)
     mesh.update()
     return mesh
 
@@ -971,7 +1002,8 @@ def open_scene(context, path):
     n = o.scene.length + 1
     BUSY[0] = True
     try:
-        for p in o.scene.actors():
+        # Blender 2.79 draws the first ones last, so you can look through an actor that fades away
+        for p in sorted(o.scene.actors(), key=lambda p: not o.colors.get(p.name)):
             make_actor(context, o, p, start, n)
         if o.scene.camera():
             make_camera(context, o, start, n)

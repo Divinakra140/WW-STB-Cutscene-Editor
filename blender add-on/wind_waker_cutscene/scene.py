@@ -370,11 +370,28 @@ class Scene:
                 out.append(now)
         return out
 
+    def colors(self, part):
+        """The color movements of an actor: a list of (step, name, it goes round by itself)."""
+        out = []
+        for at, c, d in part.commands():
+            s = ce.extra_text(d, self.files) or '' if c == 0x81 and part.name[:5] == 'd_act' else ''
+            v = s.partition(' [big: ')[2].partition(']')[0].split()
+            for kind, name in zip(v[::2], v[1::2]):
+                if kind in ('0x4', '0x7') and name.lower().endswith('.brk'):
+                    now = (at, name, kind == '0x7')
+                    if not out or out[-1][1:] != now[1:]:
+                        out.append(now)
+        return out
+
+    def raw_frame(self, state, step):
+        """The number the scene gives, before the movement goes back to its start. Colors use it like this."""
+        how, v, since = state[4]
+        t = max(step - since, 0) / FPS
+        return v if how == 2 else v * t if how == 3 else self.curves[v].at(t)
+
     def frame(self, state, step, length):
         """Which picture of the movement is shown."""
-        _, _, _, mode, (how, v, since) = state
-        t = max(step - since, 0) / FPS
-        f = v if how == 2 else v * t if how == 3 else self.curves[v].at(t)
+        mode, f = state[3], self.raw_frame(state, step)
         if mode >> 8 == 1:
             f = length - f
         if length > 0 and (f < 0 or f >= length):
