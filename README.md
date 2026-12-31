@@ -96,7 +96,7 @@
 - The eyes always look straight ahead in Blender. In the game they move.
 - Color animations (.brk) play in Blender too, for example when Ganondorf turns to stone in Demo43.arc or when something glows. In new versions of Blender, use the Material Preview view to see a smooth fade. The normal solid view shows it with small dots.
 - To change the colors of a model outside of a cutscene, use [WW-BCK-Animation-Editor](https://github.com/Divinakra140/WW-BCK-Animation-Editor).
-- Sounds, words and particles are not shown in Blender, but you can change the sounds and particles in the text. The words people say are in another file of the game. The small scenes that are stored in the maps, like opening a door, are not .stb files. Winditor can edit those.
+- Sounds, words and particles are not shown in Blender, but you can change the sounds and particles in the text of the STB file that is saved when you save the demo.arc somewhere on your computer. Just go to the folder that this blender add on saves which will have an STB text file in it, then go into the text file, edit what you want to edit, then save and then open the cutscene in the blender add on again and select "Read the text again", then save the demo.arc again. The words people say are in another file of the game bmgres.arc. The small scenes that are stored in the maps, like opening a door, are not .stb files. Winditor can edit those.
 
 ## License
 
