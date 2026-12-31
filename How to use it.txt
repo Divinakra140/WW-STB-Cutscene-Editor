@@ -130,6 +130,26 @@ A sound starts at the fade in, so fade in 0 starts it right away. fade out ends 
 number ends it softer. The names of the sounds and particles are in "names.txt" in the folder
 "program files". The particles of a map only work in the scenes that load them.
 
+Here is a sound and a particle from Demo43:
+
+sound "SE2"
+   11.33  position 200 0 500 | sound JA_SE_LK_D43_LANDING | fade in 0
+   18.43  end
+
+particle "water_rise"
+   93.40  position 180 0 0 | turn 0 0 0 | particle ID_IT_SN_DEMO36_AWA00 | fade in 30
+  121.07  fade out 90
+  125.00  end
+
+To play it earlier or later, change the time at the start of the line. To use another one, write a
+different name from "names.txt" there. To move it, change the three numbers behind position. To take
+it out, delete the whole part, from its first line to the word end. Not every sound is loaded in
+every scene, so if you don't hear anything, try another one.
+
+Some movements bring their own sounds, for example the steps when someone walks or runs. Those are
+inside the .bck file and play along with it, so you won't find them in the text. A few effects, like
+the flood in the ending, come from the game's code and are not in the text either.
+
 text shows words by their number. The words themselves are in another file of the game, so this
 tool can't change them. The line "wait for the text" stops the clock of the whole scene until the
 player has read them. That's why the times don't count the reading.
